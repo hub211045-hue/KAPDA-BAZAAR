@@ -6,12 +6,13 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import uuid
 
 class KapdaBazaarDB:
     def __init__(self, db_path: str):
         self.disk_path = db_path
-        self.tmp_path = "/tmp/kapda_bazaar_active.sqlite"
+        self.tmp_path = os.path.join(tempfile.gettempdir(), "kapda_bazaar_active.sqlite")
         if os.path.exists(self.disk_path):
             shutil.copy2(self.disk_path, self.tmp_path)
         elif os.path.exists(self.tmp_path):

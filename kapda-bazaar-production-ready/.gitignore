@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+.vercel
+supabase/.temp/
+__pycache__/
+*.pyc
+*.sqlite-journal
+backend/kapda_bazaar.sqlite-*

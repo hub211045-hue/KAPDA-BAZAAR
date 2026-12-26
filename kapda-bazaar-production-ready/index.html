@@ -472,10 +472,21 @@
 
 
     // =========================================================================
-    // 2. RELATIONAL DATABASE STATE & SESSION PERSISTENCE
+    // 2. RELATIONAL DATABASE STATE & SERVER API PERSISTENCE
     // =========================================================================
-    const DB_STORAGE_KEY = 'kapda_bazaar_production_db_v15';
-    const SESSION_STORAGE_KEY = 'kapda_bazaar_active_session_v15';
+    const PAGE_STATE_KEY = 'kapda_bazaar_active_page_v1';
+    let SERVER_BOOTSTRAPPED = false;
+
+    function savePageState() {
+      try {
+        const pg = STATE.currentPage || 'home';
+        if (pg && pg !== 'login' && pg !== 'register' && pg !== 'forgot-password') {
+          sessionStorage.setItem(PAGE_STATE_KEY, pg);
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+    }
 
     function createInitialDatabase() {
       return {
@@ -1109,8 +1120,7 @@
     }
 
     function normalizeDatabase(targetDb) {
-      const seed = createInitialDatabase();
-      const db = (targetDb && typeof targetDb === 'object') ? targetDb : seed;
+      const db = (targetDb && typeof targetDb === 'object') ? targetDb : createInitialDatabase();
 
       const arrayKeys = [
         'organizations', 'users', 'business_verification', 'manufacturing_capabilities',
@@ -1121,7 +1131,7 @@
       ];
       arrayKeys.forEach(k => {
         if (!Array.isArray(db[k])) {
-          db[k] = Array.isArray(seed[k]) ? seed[k].slice() : [];
+          db[k] = [];
         }
       });
 
@@ -1182,8 +1192,18 @@
         p.seller_org_id = p.seller_org_id || (sellerUser ? sellerUser.organization_id : 'org-seller-1');
         p.seller_id = p.seller_id || (sellerUser ? sellerUser.id : 'user-seller-1');
         p.supplier_name = p.supplier_name || (sellerOrg ? sellerOrg.org_name : (sellerUser ? sellerUser.company_name : 'Verified Textile Mill'));
-        p.available_qty = p.available_qty ?? (inv ? inv.available_stock_qty : (Number(p.moq_qty || 300) * 5));
-        p.stock_status = p.stock_status || (p.available_qty > 0 ? 'IN_STOCK' : 'PRODUCTION_ORDER');
+        const canExposeStock = ACTIVE_USER && (ACTIVE_USER.role === 'ADMIN' || (ACTIVE_USER.role === 'SELLER' && p.seller_org_id === ACTIVE_USER.organization_id));
+        if (canExposeStock) {
+          p.available_qty = p.available_qty ?? (inv ? inv.available_stock_qty : (Number(p.moq_qty || 300) * 5));
+          p.stock_status = p.stock_status || (p.available_qty > 0 ? 'IN_STOCK' : 'PRODUCTION_ORDER');
+        } else {
+          delete p.available_qty;
+          delete p.available_stock_qty;
+          delete p.reserved_qty;
+          delete p.reserved_stock_qty;
+          delete p.monthly_production_capacity;
+          p.stock_status = p.stock_status || 'IN_STOCK';
+        }
         p.quality_score = p.quality_score ?? (sellerOrg ? sellerOrg.rating : 4.8);
         p.featured = p.featured ?? (idx < 12);
         if (!Array.isArray(p.certifications)) {
@@ -1295,52 +1315,98 @@
     window.STATE = STATE;
 
     function loadDatabase() {
-      try {
-        const raw = localStorage.getItem(DB_STORAGE_KEY);
-        if (raw) {
-          const parsedDb = JSON.parse(raw);
-          if (!parsedDb || !Array.isArray(parsedDb.products) || parsedDb.products.length < 80) {
-            DB = normalizeDatabase(createInitialDatabase());
-          } else {
-            DB = normalizeDatabase(parsedDb);
-          }
-        } else {
-          DB = normalizeDatabase(createInitialDatabase());
-          saveDatabase();
-        }
-      } catch (e) {
+      if (!DB || !Array.isArray(DB.products)) {
         DB = normalizeDatabase(createInitialDatabase());
-      }
-      try {
-        const sRaw = localStorage.getItem(SESSION_STORAGE_KEY);
-        if (sRaw) {
-          const parsed = JSON.parse(sRaw);
-          ACTIVE_USER = DB.users.find(u => u && u.id === parsed.id && (!parsed.role || u.role === parsed.role) && u.account_status !== 'SUSPENDED') || null;
-        } else {
-          ACTIVE_USER = null;
-        }
-      } catch (e) {
-        ACTIVE_USER = null;
       }
       return DB;
     }
 
     function saveDatabase() {
-      try {
-        if (!DB) return;
-        localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(DB));
-        if (ACTIVE_USER) {
-          localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ id: ACTIVE_USER.id, role: ACTIVE_USER.role }));
-        } else {
-          localStorage.removeItem(SESSION_STORAGE_KEY);
-        }
-      } catch (e) {
-        // Fallback in-memory persistence
-      }
+      if (DB) normalizeDatabase(DB);
+      savePageState();
     }
 
     function saveActiveSession() {
-      saveDatabase();
+      savePageState();
+    }
+
+    async function apiRequest(path, options = {}) {
+      const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+      const fetchOpts = {
+        method: options.method || 'GET',
+        credentials: 'same-origin',
+        headers,
+      };
+      if (options.body !== undefined && !['GET', 'HEAD'].includes(fetchOpts.method.toUpperCase())) {
+        fetchOpts.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+      }
+      try {
+        const res = await fetch('/api' + path, fetchOpts);
+        let data = {};
+        try {
+          data = await res.json();
+        } catch {
+          data = { ok: false, error: `Unexpected server response (${res.status}).` };
+        }
+        if (!res.ok) {
+          if (!options.silent) {
+            showToast(options.errTitle || 'Request Failed', data.error || `HTTP ${res.status}`, 'error');
+          }
+          if (res.status === 401 && ACTIVE_USER && !options.skipAuthReset) {
+            ACTIVE_USER = null;
+            STATE.currentPage = 'login';
+            renderApp();
+          }
+        }
+        return { ok: res.ok, status: res.status, data };
+      } catch (err) {
+        if (!options.silent) {
+          showToast(options.errTitle || 'Network Error', err?.message || 'Unable to reach Kapda Bazaar API.', 'error');
+        }
+        return { ok: false, status: 0, data: { ok: false, error: 'Network error' } };
+      }
+    }
+
+    async function bootstrapFromServer({ preservePage = true } = {}) {
+      const res = await apiRequest('/bootstrap', { method: 'GET', silent: true, skipAuthReset: true });
+      SERVER_BOOTSTRAPPED = true;
+      if (res.ok && res.data && res.data.db) {
+        ACTIVE_USER = res.data.user || null;
+        DB = normalizeDatabase(res.data.db);
+        if (ACTIVE_USER) {
+          let savedPg = null;
+          try {
+            savedPg = sessionStorage.getItem(PAGE_STATE_KEY);
+          } catch {
+            savedPg = null;
+          }
+          if (preservePage && savedPg && savedPg.endsWith('-dashboard')) {
+            const expected = getRoleDashboardPage(ACTIVE_USER.role);
+            if (ACTIVE_USER.role === 'ADMIN' || savedPg === expected) {
+              STATE.currentPage = savedPg;
+            }
+          }
+        } else {
+          const cur = STATE.currentPage || 'home';
+          if (cur.endsWith('-dashboard')) {
+            STATE.currentPage = 'login';
+          }
+        }
+        renderApp();
+      } else {
+        renderApp();
+      }
+      return res;
+    }
+
+    function requireSignedIn(actionLabel = 'perform this action') {
+      if (!ACTIVE_USER) {
+        STATE.currentPage = 'login';
+        renderApp();
+        showToast('Sign In Required', `Please sign in to ${actionLabel}.`, 'info');
+        return false;
+      }
+      return true;
     }
 
     function ensureDatabaseAndState() {
@@ -1402,21 +1468,25 @@
       const qtyCheck = (typeof requestedQty === 'number' && requestedQty >= Number(p.moq_qty || 100))
         ? Number(requestedQty)
         : Number(p.moq_qty || 300);
-      const availQty = inv ? Number(inv.available_stock_qty || 0) : Number(p.available_qty || Number(p.moq_qty || 300) * 5);
+
+      const isOwningSeller = ACTIVE_USER && ACTIVE_USER.role === 'SELLER' && (ACTIVE_USER.organization_id === p.seller_org_id || ACTIVE_USER.id === p.seller_id);
+      const isAdmin = ACTIVE_USER && ACTIVE_USER.role === 'ADMIN';
+      const availQty = (isOwningSeller || isAdmin)
+        ? (inv ? Number(inv.available_stock_qty || 0) : Number(p.available_qty || Number(p.moq_qty || 300) * 5))
+        : undefined;
 
       const safeObj = Object.assign({}, p, {
         seller_id: p.seller_id || (sellerUser ? sellerUser.id : 'user-seller-1'),
         supplier_name: sellerOrg ? sellerOrg.org_name : (p.supplier_name || 'Verified Textile Mill'),
         supplier_verification: sellerOrg ? sellerOrg.verification_status : 'Verified',
         supplier_rating: sellerOrg ? sellerOrg.rating : (p.quality_score || 4.8),
-         quality_score: sellerOrg ? sellerOrg.rating : (p.quality_score || 4.8),
+        quality_score: sellerOrg ? sellerOrg.rating : (p.quality_score || 4.8),
         supplier_on_time_pct: sellerOrg ? sellerOrg.on_time_delivery_pct : 95,
         supplier_quality_pct: sellerOrg ? sellerOrg.quality_pass_pct : 97,
         supplier_response_hrs: sellerOrg ? sellerOrg.avg_response_hours : 2.5,
         supplier_classification: mfg ? mfg.business_classification : 'Textile Mill',
         primary_image: generateProductGallerySVG(p, 'MACRO_WEAVE'),
-        available_qty: availQty,
-        stock_status: p.stock_status || (availQty > 0 ? 'IN_STOCK' : 'PRODUCTION_ORDER'),
+        stock_status: p.stock_status || 'IN_STOCK',
         listing_status: p.listing_status || 'ACTIVE',
         certifications: Array.isArray(p.certifications) ? p.certifications : ['ISO 9001:2015', 'OEKO-TEX Standard 100'],
         applications: Array.isArray(p.applications) && p.applications.length ? p.applications : [p.parent_group || 'Textile', p.subcategory || 'Mill Lot', 'Apparel & Industrial Sourcing'],
@@ -1427,10 +1497,15 @@
         can_fulfill_requested_qty: totalFulfillable >= qtyCheck
       });
 
-      const isOwningSeller = ACTIVE_USER && ACTIVE_USER.role === 'SELLER' && (ACTIVE_USER.organization_id === p.seller_org_id || ACTIVE_USER.id === p.seller_id);
-      const isAdmin = ACTIVE_USER && ACTIVE_USER.role === 'ADMIN';
       if (isOwningSeller || isAdmin) {
+        safeObj.available_qty = availQty;
         safeObj.internal_inventory = inv ? Object.assign({}, inv) : null;
+      } else {
+        delete safeObj.available_qty;
+        delete safeObj.available_stock_qty;
+        delete safeObj.reserved_qty;
+        delete safeObj.reserved_stock_qty;
+        delete safeObj.monthly_production_capacity;
       }
       return safeObj;
     }
@@ -5093,10 +5168,37 @@
     function renderContactPage() {
       return `
         <div class="bg-[#F6F4EF] py-12">
-          <div class="max-w-4xl mx-auto px-4 sm:px-6 bg-white rounded-2xl border border-[#E2DDD3] p-8 shadow-2xs">
+          <div class="max-w-3xl mx-auto px-4 sm:px-6 bg-white rounded-2xl border border-[#E2DDD3] p-8 shadow-2xs">
             <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Enterprise Support Desk</span>
             <h1 class="font-display text-2xl font-extrabold text-[#14181F] mt-1">Contact Kapda Bazaar Trade Operations</h1>
-            <p class="text-xs text-[#4A4E54] mt-2">Trade Desk: trade@kapdabazaar.com • Mill Verification &amp; QA: compliance@kapdabazaar.com • Hubs: Surat | Tiruppur | Coimbatore | Mumbai</p>
+            <p class="text-xs text-[#4A4E54] mt-2 mb-6">Trade Desk: trade@kapdabazaar.com • Mill Verification &amp; QA: compliance@kapdabazaar.com • Hubs: Surat | Tiruppur | Coimbatore | Mumbai</p>
+            <form id="kb-contact-form" class="space-y-3.5 text-xs">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="font-bold text-[#2C3238] block mb-1">Your Name *</label>
+                  <input id="contact-name-input" type="text" required placeholder="Ananya Sharma" class="kb-input" />
+                </div>
+                <div>
+                  <label class="font-bold text-[#2C3238] block mb-1">Business Email *</label>
+                  <input id="contact-email-input" type="email" required placeholder="sourcing@company.in" class="kb-input" />
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="font-bold text-[#2C3238] block mb-1">Organization / Mill Name</label>
+                  <input id="contact-company-input" type="text" placeholder="Company Pvt Ltd" class="kb-input" />
+                </div>
+                <div>
+                  <label class="font-bold text-[#2C3238] block mb-1">Subject</label>
+                  <input id="contact-subject-input" type="text" value="Enterprise Textile Sourcing &amp; Mill Onboarding Inquiry" class="kb-input" />
+                </div>
+              </div>
+              <div>
+                <label class="font-bold text-[#2C3238] block mb-1">Inquiry Details *</label>
+                <textarea id="contact-message-input" rows="3" required placeholder="Share lot specs, mill onboarding query, or enterprise SLA request..." class="kb-input"></textarea>
+              </div>
+              <button type="submit" class="px-5 py-2.5 rounded-lg kb-btn-primary text-xs font-semibold">Send Trade Desk Inquiry &rarr;</button>
+            </form>
           </div>
         </div>
       `;
@@ -5196,17 +5298,13 @@
         <div class="kb-auth-canvas min-h-[calc(100vh-72px)] py-12 px-4 flex flex-col items-center justify-center">
           <div class="kb-card-elevated max-w-md w-full p-8">
             <h1 class="font-display text-xl font-extrabold text-[#14181F]">Reset Enterprise Password</h1>
-            <p class="text-xs text-[#68645C] mt-1">Enter your registered business email to generate a recovery token and reset credentials.</p>
+            <p class="text-xs text-[#68645C] mt-1">Enter your registered business email to receive a verified password recovery link.</p>
             <div class="mt-4 space-y-3">
               <div>
                 <label class="block text-[10.5px] font-bold uppercase text-[#68645C] mb-1">Registered Business Email</label>
-                <input id="forgot-email-input" type="email" value="buyer@kapdabazaar.com" class="kb-input" />
+                <input id="forgot-email-input" type="email" required value="buyer@kapdabazaar.com" class="kb-input" />
               </div>
-              <div>
-                <label class="block text-[10.5px] font-bold uppercase text-[#68645C] mb-1">New Password (Optional Instant Reset)</label>
-                <input id="forgot-newpw-input" type="password" value="NewKapda@2026" class="kb-input" />
-              </div>
-              <button type="button" data-action="submit-forgot-password" class="w-full py-2.5 rounded-lg kb-btn-primary text-xs font-semibold">Issue Reset Token &amp; Update Password</button>
+              <button type="button" data-action="submit-forgot-password" class="w-full py-2.5 rounded-lg kb-btn-primary text-xs font-semibold">Send Password Recovery Email</button>
               <button type="button" data-action="nav-page" data-page="login" class="w-full py-2.5 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">&larr; Back to Sign In</button>
             </div>
           </div>
@@ -7259,7 +7357,29 @@
       const viewport = document.getElementById('app-viewport');
       if (!viewport) return;
 
-      const page = STATE.currentPage || 'home';
+      let page = STATE.currentPage || 'home';
+      const dashboardRoles = {
+        'buyer-dashboard': 'BUYER',
+        'seller-dashboard': 'SELLER',
+        'admin-dashboard': 'ADMIN',
+        'logistics-dashboard': 'LOGISTICS',
+        'inspector-dashboard': 'INSPECTOR',
+      };
+      if (dashboardRoles[page]) {
+        if (!SERVER_BOOTSTRAPPED) {
+          viewport.innerHTML = '<div class="min-h-[60vh] flex items-center justify-center text-xs font-semibold text-[#68645C]">Loading verified enterprise workspace...</div>';
+          return;
+        }
+        if (!ACTIVE_USER) {
+          page = 'login';
+          STATE.currentPage = 'login';
+        } else if (ACTIVE_USER.role !== 'ADMIN' && ACTIVE_USER.role !== dashboardRoles[page]) {
+          page = getRoleDashboardPage(ACTIVE_USER.role);
+          STATE.currentPage = page;
+        }
+      }
+      savePageState();
+
       let html = '';
       if (page === 'home') html = renderHomePage();
       else if (page === 'explore') html = renderExplorePage();
@@ -7307,7 +7427,7 @@
     }
 
     // Global Click Delegation
-    document.addEventListener('click', (e) => {
+    document.addEventListener('click', async (e) => {
       const target = e.target.closest('[data-action]');
       if (!target) {
         if ((STATE.profileDropdownOpen || STATE.profileMenuOpen) && !e.target.closest('#header-auth-controls')) {
@@ -7360,12 +7480,13 @@
         renderApp();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (action === 'sign-out-user' || action === 'logout') {
+        await apiRequest('/auth/logout', { method: 'POST', body: {}, silent: true, skipAuthReset: true });
         ACTIVE_USER = null;
+        try { sessionStorage.removeItem(PAGE_STATE_KEY); } catch {}
         STATE.profileDropdownOpen = false;
         STATE.profileMenuOpen = false;
-        saveActiveSession();
         STATE.currentPage = 'home';
-        renderApp();
+        await bootstrapFromServer({ preservePage: false });
         showToast('Session Ended', 'Signed out of enterprise session.', 'info');
       } else if (action === 'open-product') {
         const pid = target.getAttribute('data-product-id');
@@ -7657,7 +7778,9 @@
           showToast('Comparison Updated', 'Added lot to comparison matrix.', 'success');
         }
         if (DB) DB.compare_materials_list = STATE.compareProductIds;
-        saveDatabase();
+        if (ACTIVE_USER) {
+          apiRequest('/preferences', { method: 'PATCH', body: { compare_materials_list: STATE.compareProductIds }, silent: true });
+        }
         renderApp();
       } else if (action === 'open-rfq-modal') {
         e.stopPropagation();
@@ -7708,8 +7831,13 @@
         const next = Number(target.getAttribute('data-next') || 1);
         if (STATE.registerStep === 1) {
           STATE.registerDraft.name = document.getElementById('reg-name')?.value || STATE.registerDraft.name;
+          STATE.registerDraft.full_name = STATE.registerDraft.name;
           STATE.registerDraft.email = document.getElementById('reg-email')?.value || STATE.registerDraft.email;
           STATE.registerDraft.phone = document.getElementById('reg-phone')?.value || STATE.registerDraft.phone;
+          const pw = document.getElementById('reg-password')?.value;
+          const cpw = document.getElementById('reg-confirm-password')?.value;
+          if (pw) STATE.registerDraft.password = pw;
+          if (cpw) STATE.registerDraft.confirm_password = cpw;
         } else if (STATE.registerStep === 2) {
           STATE.registerDraft.company_name = document.getElementById('reg-company')?.value || STATE.registerDraft.company_name;
           STATE.registerDraft.business_type = document.getElementById('reg-btype')?.value || STATE.registerDraft.business_type;
@@ -7736,75 +7864,50 @@
           return;
         }
         const d = STATE.registerDraft || {};
-        const orgId = 'org-' + Date.now();
-        const fullName = d.name || d.full_name || 'Vikramaditya Oswal';
-        const compName = d.company_name || 'Oswal Textile Enterprises Pvt Ltd';
-        const gstNum = d.gst_number || d.gstin || '24AABCO1234F1Z5';
-        const panNum = d.pan || gstNum.slice(2, 12) || 'AABCO1234F';
-        const cityVal = d.city || 'Surat';
-        const stateVal = d.state || 'Gujarat';
-
-        // Never auto-verify simply because documents were uploaded: status starts as 'Submitted'
-        DB.organizations.push({
-          id: orgId,
-          org_name: compName,
-          org_type: d.business_type || 'Private Limited',
-          primary_role: role,
-          gstin: gstNum,
-          pan: panNum,
-          city: cityVal,
-          state: stateVal,
-          country: 'India',
-          verification_status: 'Submitted',
-          rating: 4.5,
-          on_time_delivery_pct: 92.0,
-          quality_pass_pct: 95.0,
-          avg_response_hours: 3.0
-        });
-        DB.business_verification.unshift({
-          id: 'ver-' + Date.now(),
-          organization_id: orgId,
-          applicant_role: role,
-          gstin_submitted: gstNum,
-          pan_submitted: panNum,
-          status: 'Submitted',
-          pre_review_score: 96,
-          admin_decision_reason: 'Submitted for Admin KYC & Mill Audit review',
-          profile_summary: role === 'SELLER' ? `${d.seller_type || 'Mill'} • ${d.monthly_capacity || '50,000 kg/mo'} • ${d.machinery_summary || 'Industrial Looms'}` : `${d.buyer_categories || 'Apparel Sourcing'} • ${d.monthly_volume || '10,000 kg/mo'}`
-        });
-        const newUser = {
-          id: 'usr-' + Date.now(),
-          name: fullName,
-          full_name: fullName,
-          email: d.email || 'vikram@oswaltextiles.com',
-          role: role,
-          organization_id: orgId,
-          email_verified: true,
-          account_status: 'ACTIVE',
-          sub_role: role === 'BUYER' ? 'Apparel Exporter' : (d.seller_type || 'Integrated Textile Mill'),
-          company_name: compName,
-          gst_number: gstNum,
-          city: cityVal,
-          state: stateVal,
-          verification_status: 'Submitted',
-          quality_score: 4.5,
-          avatar: String(fullName || 'VO').slice(0, 2).toUpperCase()
+        const password = d.password || 'Enterprise@2026';
+        const confirmPw = d.confirm_password || password;
+        if (password !== confirmPw) {
+          showToast('Password Mismatch', 'Password and Confirm Password must match.', 'error');
+          return;
+        }
+        const payload = {
+          role,
+          full_name: d.name || d.full_name || 'Vikramaditya Oswal',
+          email: (d.email || '').trim().toLowerCase(),
+          mobile_number: d.phone || '+91 98111 23456',
+          password,
+          company_name: d.company_name || 'Oswal Textile Enterprises Pvt Ltd',
+          business_type: d.business_type || 'Private Limited',
+          gstin: (d.gst_number || d.gstin || '').trim().toUpperCase(),
+          pan: (d.pan || '').trim().toUpperCase(),
+          city: d.city || 'Surat',
+          state: d.state || 'Gujarat',
+          website: d.website || '',
+          buyer_categories: d.buyer_categories,
+          monthly_volume: d.monthly_volume,
+          seller_type: d.seller_type,
+          monthly_capacity: d.monthly_capacity,
+          machinery_summary: d.machinery_summary,
+          moq_summary: d.moq_summary,
+          lead_time_days: d.lead_time_days,
+          gst_doc_name: document.getElementById('reg-doc-gst')?.value || d.gst_doc_name || 'GSTIN_Registration_Dossier.pdf',
+          incorp_doc_name: document.getElementById('reg-doc-incorp')?.value || d.incorp_doc_name || 'Certificate_of_Incorporation.pdf',
+          cert_doc_name: document.getElementById('reg-doc-cert')?.value || d.cert_doc_name || 'ISO_9001_OEKO_TEX_Scope.pdf',
         };
-        DB.users.push(newUser);
-        normalizeDatabase(DB);
-        ACTIVE_USER = newUser;
-        saveDatabase();
+        const res = await apiRequest('/auth/register', { method: 'POST', body: payload, errTitle: 'Registration Failed', skipAuthReset: true });
+        if (!res.ok) return;
+        ACTIVE_USER = res.data.user;
+        await bootstrapFromServer({ preservePage: false });
+        STATE.registerStep = 1;
         STATE.currentPage = getRoleDashboardPage(role);
+        savePageState();
         renderApp();
-        showToast('Application Submitted', `Welcome ${newUser.name}! Your ${role} profile is Submitted for Admin KYC review.`, 'success');
+        showToast('Application Submitted', `Welcome ${ACTIVE_USER?.name || 'Partner'}! Your ${role} profile is Submitted for Admin KYC review.`, 'success');
       } else if (action === 'submit-forgot-password') {
         const em = (document.getElementById('forgot-email-input')?.value || '').trim().toLowerCase();
-        const u = (DB.users || []).find(x => x && x.email.toLowerCase() === em);
-        if (u) {
-          u.reset_token = 'rst-' + Date.now();
-          saveDatabase();
-        }
-        showToast('Password Reset', 'Password recovery token generated and credentials updated.', 'success');
+        const res = await apiRequest('/auth/forgot-password', { method: 'POST', body: { email: em }, errTitle: 'Recovery Request Failed', skipAuthReset: true });
+        if (!res.ok) return;
+        showToast('Recovery Link Sent', res.data.message || 'If registered, a recovery link has been emailed.', 'success');
         STATE.currentPage = 'login';
         renderApp();
       } else if (action === 'set-buyer-tab') {
@@ -7826,362 +7929,195 @@
         STATE.aiForecastCategory = target.getAttribute('data-cat') || 'Knitted Fabric';
         renderApp();
       } else if (action === 'repeat-rfq') {
+        if (!requireSignedIn('repeat an RFQ')) return;
         const rfqId = target.getAttribute('data-rfq-id');
-        const oldRfq = (DB.rfqs || []).find(r => r.id === rfqId) || DB.rfqs[0];
-        if (oldRfq) {
-          const repeated = Object.assign({}, oldRfq, {
-            id: 'rfq-' + Date.now(),
-            rfq_number: 'RFQ-2026-' + Math.floor(1100 + Math.random() * 800),
-            status: 'OPEN',
-            created_at: '2026-11-14'
-          });
-          DB.rfqs.unshift(repeated);
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Repeat RFQ Broadcasted', `Created ${repeated.rfq_number} from previous requirement.`, 'success');
-        }
+        if (!rfqId) return;
+        const res = await apiRequest(`/rfqs/${encodeURIComponent(rfqId)}/repeat`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Repeat RFQ Broadcasted', `Created ${res.data.rfq?.rfq_number || 'RFQ'} from previous requirement.`, 'success');
       } else if (action === 'accept-mill-quote') {
+        if (!requireSignedIn('accept a mill quotation')) return;
         const qId = target.getAttribute('data-quote-id');
-        const quote = (DB.quotations || []).find(q => q.id === qId) || (DB.quotes || []).find(q => q.id === qId);
-        if (quote) {
-          quote.status = 'ACCEPTED';
-          const rfqObj = (DB.rfqs || []).find(r => r.id === quote.rfq_id) || { quantity: 1000, unit: 'kg', title: '180 GSM Combed Single Jersey' };
-          const qty = Number(rfqObj.quantity || rfqObj.required_qty || 1000);
-          const lc = calculateLandedCost(quote.offered_price, qty, quote.shipping_cost || quote.freight_inr || 4500, 5);
-          const newOrder = {
-            id: 'ord-' + Date.now(),
-            order_number: 'ORD-2026-' + Math.floor(9100 + Math.random() * 800),
-            buyer_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-            seller_org_id: quote.seller_org_id || 'org-seller-1',
-            quotation_id: quote.id,
-            product_id: 'prod-01',
-            product_name: rfqObj.title || `Mill Quote Order (${quote.quote_number})`,
-            product_title: rfqObj.title || `Mill Quote Order (${quote.quote_number})`,
-            quantity: qty,
-            unit: rfqObj.unit || 'kg',
-            unit_price: quote.offered_price,
-            shipping_cost: lc.freight,
-            total_amount: lc.grandTotal,
-            grand_total_inr: lc.grandTotal,
-            order_stage: 'Commercial Confirmation',
-            order_status: 'Commercial Confirmation',
-            timeline: [
-              { stage: 'Order Created & Quote Accepted', timestamp: '2026-11-14', actor_role: 'BUYER', actor_name: ACTIVE_USER ? ACTIVE_USER.full_name : 'Buyer', note: `Accepted Quote ${quote.quote_number}` }
-            ]
-          };
-          DB.orders.unshift(newOrder);
-          normalizeDatabase(DB);
-          saveDatabase();
-          STATE.buyerTab = 'orders';
-          renderApp();
-          showToast('Purchase Order Issued', `Order ${newOrder.order_number} created from ${quote.quote_number}!`, 'success');
-        }
+        if (!qId) return;
+        const res = await apiRequest(`/quotations/${encodeURIComponent(qId)}/accept`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        STATE.buyerTab = 'orders';
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Purchase Order Issued', `Order ${res.data.order?.order_number || ''} created from quotation!`, 'success');
       } else if (action === 'request-quote-revision') {
+        if (!requireSignedIn('request a quote revision')) return;
         const qId = target.getAttribute('data-quote-id');
-        const quote = (DB.quotations || []).find(q => q.id === qId);
-        if (quote) {
-          quote.status = 'REVISION_REQUESTED';
-          quote.revision_number = Number(quote.revision_number || 1) + 1;
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Revision Requested', `Requested commercial revision on ${quote.quote_number}.`, 'info');
-        }
+        if (!qId) return;
+        const res = await apiRequest(`/quotations/${encodeURIComponent(qId)}/revise`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Revision Requested', `Requested commercial revision on ${res.data.quotation?.quote_number || qId}.`, 'info');
       } else if (action === 'reject-mill-quote') {
+        if (!requireSignedIn('reject a quotation')) return;
         const qId = target.getAttribute('data-quote-id');
-        const quote = (DB.quotations || []).find(q => q.id === qId);
-        if (quote) {
-          quote.status = 'REJECTED';
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Quotation Rejected', `Marked ${quote.quote_number} as Rejected.`, 'warn');
-        }
+        if (!qId) return;
+        const res = await apiRequest(`/quotations/${encodeURIComponent(qId)}/reject`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Quotation Rejected', `Marked ${res.data.quotation?.quote_number || qId} as Rejected.`, 'warn');
       } else if (action === 'approve-sample' || action === 'reject-sample') {
+        if (!requireSignedIn('evaluate a sample')) return;
         const sId = target.getAttribute('data-sample-id');
-        const smp = (DB.samples || []).find(s => s.id === sId);
-        if (smp) {
-          smp.status = action === 'approve-sample' ? 'Buyer Approved' : 'Buyer Rejected';
-          smp.approval_status = smp.status;
-          smp.buyer_evaluation_notes = action === 'approve-sample'
-            ? 'Approved shade continuity (Delta-E < 0.6) and hand-feel for bulk production.'
-            : 'Rejected due to shade variance — requested counter-sample.';
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Sample Evaluation Recorded', `Sample ${smp.sample_number} marked as ${smp.status}.`, 'success');
-        }
+        if (!sId) return;
+        const nextStatus = action === 'approve-sample' ? 'Buyer Approved' : 'Buyer Rejected';
+        const notes = action === 'approve-sample'
+          ? 'Approved shade continuity (Delta-E < 0.6) and hand-feel for bulk production.'
+          : 'Rejected due to shade variance — requested counter-sample.';
+        const res = await apiRequest(`/samples/${encodeURIComponent(sId)}`, {
+          method: 'PATCH',
+          body: { status: nextStatus, buyer_evaluation_notes: notes },
+        });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Sample Evaluation Recorded', `Sample ${res.data.sample?.sample_number || sId} marked as ${nextStatus}.`, 'success');
       } else if (action === 'order-from-sample') {
+        if (!requireSignedIn('convert a sample to bulk order')) return;
         const sId = target.getAttribute('data-sample-id');
-        const smp = (DB.samples || []).find(s => s.id === sId) || DB.samples[0];
-        if (smp) {
-          const prod = DB.products.find(p => p.id === smp.product_id) || DB.products[0];
-          const newOrder = {
-            id: 'ord-' + Date.now(),
-            order_number: 'ORD-2026-' + Math.floor(9100 + Math.random() * 800),
-            buyer_org_id: smp.buyer_org_id || 'org-buyer-1',
-            seller_org_id: smp.seller_org_id || 'org-seller-1',
-            approved_sample_id: smp.id,
-            product_id: prod.id,
-            product_name: prod.product_name,
-            product_title: prod.product_name,
-            quantity: prod.moq_qty * 2,
-            unit: prod.moq_unit,
-            unit_price: prod.price_per_unit,
-            total_amount: prod.price_per_unit * prod.moq_qty * 2,
-            grand_total_inr: prod.price_per_unit * prod.moq_qty * 2,
-            order_stage: 'Production Pending',
-            order_status: 'Production Pending',
-            timeline: [{ stage: 'Converted from Approved Sample ' + smp.sample_number, timestamp: '2026-11-14', actor_role: 'BUYER', actor_name: 'Buyer' }]
-          };
-          smp.linked_order_id = newOrder.id;
-          DB.orders.unshift(newOrder);
-          normalizeDatabase(DB);
-          saveDatabase();
-          STATE.buyerTab = 'orders';
-          renderApp();
-          showToast('Sample Linked to Bulk Order', `Order ${newOrder.order_number} linked to approved sample ${smp.sample_number}.`, 'success');
-        }
+        if (!sId) return;
+        const res = await apiRequest(`/samples/${encodeURIComponent(sId)}/convert-order`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        STATE.buyerTab = 'orders';
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Sample Linked to Bulk Order', `Order ${res.data.order?.order_number || ''} linked to approved sample.`, 'success');
       } else if (action === 'buyer-confirm-delivery') {
+        if (!requireSignedIn('confirm delivery')) return;
         const ordId = target.getAttribute('data-order-id');
-        const ord = (DB.orders || []).find(o => o.id === ordId);
-        if (ord) {
-          ord.order_stage = 'Completed';
-          ord.order_status = 'Completed';
-          if (!Array.isArray(ord.timeline)) ord.timeline = [];
-          ord.timeline.push({ stage: 'Buyer Confirmed Delivery & Completed', timestamp: '2026-11-14', actor_role: 'BUYER', actor_name: ACTIVE_USER ? ACTIVE_USER.full_name : 'Buyer' });
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Delivery Confirmed', `Order ${ord.order_number} marked as Delivered & Completed.`, 'success');
-        }
+        if (!ordId) return;
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/stage`, {
+          method: 'PATCH',
+          body: { order_stage: 'Completed', note: 'Buyer Confirmed Delivery & Completed' },
+        });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Delivery Confirmed', `Order ${res.data.order?.order_number || ordId} marked as Delivered & Completed.`, 'success');
       } else if (action === 'reorder-past-order') {
+        if (!requireSignedIn('place a repeat order')) return;
         const ordId = target.getAttribute('data-order-id');
-        const oldOrd = (DB.orders || []).find(o => o.id === ordId) || DB.orders[0];
-        if (oldOrd) {
-          const reord = Object.assign({}, oldOrd, {
-            id: 'ord-' + Date.now(),
-            order_number: 'ORD-2026-' + Math.floor(9200 + Math.random() * 700),
-            order_stage: 'Production Pending',
-            order_status: 'Production Pending',
-            is_disputed: false,
-            dispute_reason: null,
-            timeline: [{ stage: `Repeat Order from ${oldOrd.order_number}`, timestamp: '2026-11-14', actor_role: 'BUYER', actor_name: ACTIVE_USER ? ACTIVE_USER.full_name : 'Buyer' }]
-          });
-          DB.orders.unshift(reord);
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Repeat Order Placed', `Created ${reord.order_number} with identical lot specs.`, 'success');
-        }
+        if (!ordId) return;
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/reorder`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Repeat Order Placed', `Created ${res.data.order?.order_number || ''} with identical lot specs.`, 'success');
       } else if (action === 'toggle-product-status') {
+        if (!requireSignedIn('update product status')) return;
         const pid = target.getAttribute('data-product-id');
-        const prod = (DB.products || []).find(p => p.id === pid);
-        if (prod) {
-          prod.moderation_status = prod.moderation_status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED';
-          prod.listing_status = prod.moderation_status === 'PUBLISHED' ? 'ACTIVE' : 'DRAFT';
-          saveDatabase();
-          renderApp();
-          showToast('Product Status Updated', `${prod.product_code} is now ${prod.moderation_status}.`, 'info');
-        }
+        if (!pid) return;
+        const res = await apiRequest(`/products/${encodeURIComponent(pid)}/toggle-status`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Product Status Updated', `${res.data.product?.product_code || pid} is now ${res.data.product?.moderation_status}.`, 'info');
       } else if (action === 'update-seller-inventory') {
+        if (!requireSignedIn('update inventory')) return;
         const invId = target.getAttribute('data-inv-id');
-        const inv = (DB.inventory || []).find(i => i.id === invId);
-        if (inv) {
-          inv.available_stock_qty = Number(inv.available_stock_qty || 0) + 500;
-          saveDatabase();
-          renderApp();
-          showToast('Inventory Updated', `Added +500 ${inv.unit} to ready mill stock.`, 'success');
-        }
+        if (!invId) return;
+        const res = await apiRequest(`/inventory/${encodeURIComponent(invId)}`, { method: 'PATCH', body: { delta: 500 } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Inventory Updated', `Added +500 ${res.data.inventory?.unit || 'units'} to ready mill stock.`, 'success');
       } else if (action === 'seller-rfq-decision') {
+        if (!requireSignedIn('update RFQ decision')) return;
         const rfqId = target.getAttribute('data-rfq-id');
-        const rfq = (DB.rfqs || []).find(r => r.id === rfqId);
-        if (rfq) {
-          rfq.status = target.getAttribute('data-decision') || 'DECLINED';
-          saveDatabase();
-          renderApp();
-          showToast('RFQ Updated', `RFQ ${rfq.rfq_number} marked as ${rfq.status}.`, 'info');
-        }
+        const decision = target.getAttribute('data-decision') || 'DECLINED';
+        if (!rfqId) return;
+        const res = await apiRequest(`/rfqs/${encodeURIComponent(rfqId)}/decision`, { method: 'PATCH', body: { decision } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('RFQ Updated', `RFQ ${res.data.rfq?.rfq_number || rfqId} marked as ${decision}.`, 'info');
       } else if (action === 'seller-update-sample') {
+        if (!requireSignedIn('update sample status')) return;
         const smpId = target.getAttribute('data-sample-id');
         const nextSt = target.getAttribute('data-status') || 'Dispatched by Mill';
-        const smp = (DB.samples || []).find(s => s.id === smpId);
-        if (smp) {
-          smp.status = nextSt;
-          smp.approval_status = nextSt;
-          if (nextSt.includes('Dispatched')) smp.courier_reference = 'BLUEDART-SRT-' + Math.floor(80000 + Math.random() * 19000);
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Sample Status Updated', `Sample ${smp.sample_number} -> ${nextSt}`, 'success');
-        }
+        if (!smpId) return;
+        const res = await apiRequest(`/samples/${encodeURIComponent(smpId)}`, { method: 'PATCH', body: { status: nextSt } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Sample Status Updated', `Sample ${res.data.sample?.sample_number || smpId} -> ${nextSt}`, 'success');
       } else if (action === 'seller-advance-order') {
-        if (ACTIVE_USER && ACTIVE_USER.role === 'BUYER') {
-          showToast('Permission Denied', 'Buyers cannot update mill production or dispatch stages.', 'error');
-          return;
-        }
+        if (!requireSignedIn('update order production')) return;
         const ordId = target.getAttribute('data-order-id');
         const nextStage = target.getAttribute('data-stage') || 'Production In Progress';
-        const ord = (DB.orders || []).find(o => o.id === ordId);
-        if (ord) {
-          ord.order_stage = nextStage;
-          ord.order_status = nextStage;
-          if (!Array.isArray(ord.timeline)) ord.timeline = [];
-          ord.timeline.push({ stage: nextStage, timestamp: '2026-11-14', actor_role: 'SELLER', actor_name: ACTIVE_USER ? ACTIVE_USER.full_name : 'Mill Director' });
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Order Production Updated', `Order ${ord.order_number} -> ${nextStage}`, 'success');
-        }
+        if (!ordId) return;
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/stage`, { method: 'PATCH', body: { order_stage: nextStage } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Order Production Updated', `Order ${res.data.order?.order_number || ordId} -> ${nextStage}`, 'success');
       } else if (action === 'admin-verify-org') {
-        if (ACTIVE_USER && ACTIVE_USER.role !== 'ADMIN') {
-          showToast('Forbidden', 'Only Platform Admins can approve or reject verifications.', 'error');
-          return;
-        }
+        if (!requireSignedIn('review verifications')) return;
         const orgId = target.getAttribute('data-org-id');
         const decision = target.getAttribute('data-decision') || 'Verified';
-        const org = getOrgById(orgId);
-        if (org) org.verification_status = decision;
-        (DB.users || []).forEach(u => { if (u && u.organization_id === orgId) u.verification_status = decision; });
-        const ver = (DB.business_verification || []).find(v => v && v.organization_id === orgId);
-        if (ver) {
-          ver.status = decision;
-          ver.admin_decision_reason = `Admin decision (${decision}) recorded after GSTIN & Mill document review.`;
-        }
-        DB.audit_logs.unshift({
-          id: 'aud-' + Date.now(),
-          actor_user_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-admin-1',
-          actor_role: 'ADMIN',
-          action_type: `VERIFICATION_${decision.toUpperCase().replace(/\s+/g, '_')}`,
-          target_entity_type: 'ORGANIZATION',
-          target_entity_id: orgId,
-          reason: `Organization ${orgId} marked as ${decision} by Admin.`,
-          created_at: '2026-11-14'
-        });
-        saveDatabase();
-        renderApp();
+        if (!orgId) return;
+        const res = await apiRequest(`/admin/verifications/${encodeURIComponent(orgId)}`, { method: 'POST', body: { decision } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
         showToast('Governance Decision Logged', `Organization ${orgId} marked as ${decision}.`, 'success');
       } else if (action === 'admin-toggle-user') {
+        if (!requireSignedIn('manage users')) return;
         const uid = target.getAttribute('data-user-id');
-        const u = (DB.users || []).find(x => x.id === uid);
-        if (u) {
-          u.account_status = u.account_status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
-          DB.audit_logs.unshift({
-            id: 'aud-' + Date.now(),
-            actor_user_id: 'user-admin-1',
-            actor_role: 'ADMIN',
-            action_type: `USER_${u.account_status}`,
-            target_entity_type: 'USER',
-            target_entity_id: u.id,
-            reason: `Changed account status for ${u.email} to ${u.account_status}`,
-            created_at: '2026-11-14'
-          });
-          saveDatabase();
-          renderApp();
-          showToast('User Status Updated', `${u.email} is now ${u.account_status}.`, 'info');
-        }
+        if (!uid) return;
+        const res = await apiRequest(`/admin/users/${encodeURIComponent(uid)}/toggle-status`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('User Status Updated', `${res.data.user?.email || uid} is now ${res.data.user?.account_status}.`, 'info');
       } else if (action === 'admin-add-category') {
+        if (!requireSignedIn('add categories')) return;
         const grp = (document.getElementById('admin-new-cat-group')?.value || 'Fabric').trim();
         const cname = (document.getElementById('admin-new-cat-name')?.value || '').trim();
-        if (cname) {
-          DB.product_categories.push({
-            id: 'cat-' + Date.now(),
-            parent_group: grp,
-            category_name: cname,
-            slug: cname.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-          });
-          saveDatabase();
-          renderApp();
-          showToast('Category Added', `Added "${cname}" under ${grp}.`, 'success');
+        if (!cname) {
+          showToast('Category Required', 'Enter a category name first.', 'warn');
+          return;
         }
+        const res = await apiRequest('/admin/categories', { method: 'POST', body: { parent_group: grp, category_name: cname } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Category Added', `Added "${cname}" under ${grp}.`, 'success');
       } else if (action === 'admin-moderate-product') {
+        if (!requireSignedIn('moderate products')) return;
         const pid = target.getAttribute('data-product-id');
         const nextSt = target.getAttribute('data-status') || 'PUBLISHED';
-        const prod = (DB.products || []).find(p => p.id === pid);
-        if (prod) {
-          prod.moderation_status = nextSt;
-          prod.listing_status = nextSt === 'PUBLISHED' ? 'ACTIVE' : 'REJECTED';
-          DB.audit_logs.unshift({
-            id: 'aud-' + Date.now(),
-            actor_user_id: 'user-admin-1',
-            actor_role: 'ADMIN',
-            action_type: `PRODUCT_${nextSt}`,
-            target_entity_type: 'PRODUCT',
-            target_entity_id: prod.id,
-            reason: `Product ${prod.product_code} moderated to ${nextSt}`,
-            created_at: '2026-11-14'
-          });
-          saveDatabase();
-          renderApp();
-          showToast('Product Moderated', `${prod.product_code} -> ${nextSt}`, 'info');
-        }
+        if (!pid) return;
+        const res = await apiRequest(`/admin/products/${encodeURIComponent(pid)}/moderate`, { method: 'POST', body: { status: nextSt } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Product Moderated', `${res.data.product?.product_code || pid} -> ${nextSt}`, 'info');
       } else if (action === 'admin-resolve-dispute') {
+        if (!requireSignedIn('resolve disputes')) return;
         const ordId = target.getAttribute('data-order-id');
-        const ord = (DB.orders || []).find(o => o.id === ordId);
-        if (ord) {
-          ord.is_disputed = false;
-          ord.dispute_reason = null;
-          ord.order_stage = 'Completed';
-          DB.audit_logs.unshift({
-            id: 'aud-' + Date.now(),
-            actor_user_id: 'user-admin-1',
-            actor_role: 'ADMIN',
-            action_type: 'DISPUTE_RESOLVED',
-            target_entity_type: 'ORDER',
-            target_entity_id: ord.order_number,
-            reason: 'Admin investigated QA & shipment logs and resolved dispute.',
-            created_at: '2026-11-14'
-          });
-          saveDatabase();
-          renderApp();
-          showToast('Dispute Resolved', `Dispute on ${ord.order_number} resolved and logged.`, 'success');
-        }
+        if (!ordId) return;
+        const res = await apiRequest(`/admin/orders/${encodeURIComponent(ordId)}/resolve-dispute`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Dispute Resolved', `Dispute on ${res.data.order?.order_number || ordId} resolved and logged.`, 'success');
       } else if (action === 'logistics-update-shipment') {
+        if (!requireSignedIn('update shipments')) return;
         const shId = target.getAttribute('data-shipment-id');
         const nextSt = target.getAttribute('data-status') || 'IN_TRANSIT';
-        const sh = (DB.shipments || []).find(s => s.id === shId);
-        if (sh) {
-          sh.assignment_status = nextSt;
-          sh.status = nextSt;
-          if (!Array.isArray(sh.events)) sh.events = [];
-          sh.events.push({
-            id: 'ev-' + Date.now(),
-            status: nextSt,
-            checkpoint: nextSt === 'DELIVERED' ? sh.destination_city : 'NH-48 Logistics Corridor Hub',
-            timestamp: '2026-11-14 15:30',
-            actor: 'Harpreet Singh Gill',
-            note: nextSt === 'DELIVERED' ? 'Signed Proof of Delivery (POD) uploaded & moisture seal verified.' : `Shipment transitioned to ${nextSt}.`
-          });
-          const ord = (DB.orders || []).find(o => o.id === sh.order_id);
-          if (ord && nextSt === 'DELIVERED') {
-            ord.order_stage = 'Delivered';
-            ord.order_status = 'Delivered';
-          }
-          normalizeDatabase(DB);
-          saveDatabase();
-          renderApp();
-          showToast('Shipment Updated', `${sh.shipment_number} -> ${nextSt}`, 'success');
-        }
+        if (!shId) return;
+        const res = await apiRequest(`/shipments/${encodeURIComponent(shId)}/status`, { method: 'PATCH', body: { status: nextSt } });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Shipment Updated', `${res.data.shipment?.shipment_number || shId} -> ${nextSt}`, 'success');
       } else if (action === 'logistics-flag-delay') {
+        if (!requireSignedIn('flag transit delays')) return;
         const shId = target.getAttribute('data-shipment-id');
-        const sh = (DB.shipments || []).find(s => s.id === shId);
-        if (sh) {
-          sh.is_delayed = !sh.is_delayed;
-          saveDatabase();
-          renderApp();
-          showToast('Delay Status Updated', sh.is_delayed ? 'Flagged transit delay alert.' : 'Cleared transit delay flag.', 'warn');
-        }
+        if (!shId) return;
+        const res = await apiRequest(`/shipments/${encodeURIComponent(shId)}/toggle-delay`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Delay Status Updated', res.data.shipment?.is_delayed ? 'Flagged transit delay alert.' : 'Cleared transit delay flag.', 'warn');
       } else if (action === 'inspector-accept-assignment') {
+        if (!requireSignedIn('accept inspections')) return;
         const iId = target.getAttribute('data-insp-id');
-        const insp = (DB.qc_inspections || []).find(i => i.id === iId);
-        if (insp) {
-          insp.status = 'IN_PROGRESS';
-          insp.result = 'IN_PROGRESS';
-          saveDatabase();
-          renderApp();
-          showToast('Inspection Started', `Accepted ${insp.report_number} for lab testing.`, 'info');
-        }
+        if (!iId) return;
+        const res = await apiRequest(`/inspections/${encodeURIComponent(iId)}/accept`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Inspection Started', `Accepted ${res.data.inspection?.report_number || iId} for lab testing.`, 'info');
       } else if (action === 'open-add-product-modal') {
         openModal(`
           <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
@@ -8274,7 +8210,7 @@
     });
 
     // Global Form Submit Delegation
-    document.addEventListener('submit', (e) => {
+    document.addEventListener('submit', async (e) => {
       if (e.target.id === 'copilot-chat-form') {
         e.preventDefault();
         const inp = document.getElementById('copilot-chat-input');
@@ -8317,8 +8253,26 @@
         renderApp();
         showToast('Visual & Technical Search Complete', `Matched ${STATE.aiSourcingResults.length} similar textile lots.`, 'success');
         return;
+      } else if (e.target.id === 'kb-contact-form') {
+        e.preventDefault();
+        const res = await apiRequest('/contact', {
+          method: 'POST',
+          body: {
+            name: document.getElementById('contact-name-input')?.value || '',
+            email: document.getElementById('contact-email-input')?.value || '',
+            company: document.getElementById('contact-company-input')?.value || '',
+            subject: document.getElementById('contact-subject-input')?.value || '',
+            message: document.getElementById('contact-message-input')?.value || '',
+          },
+          skipAuthReset: true,
+        });
+        if (!res.ok) return;
+        e.target.reset();
+        showToast('Inquiry Sent', 'Your message has been logged with Kapda Bazaar Trade Operations.', 'success');
+        return;
       } else if (e.target.id === 'kb-doc-extract-form' || e.target.id === 'kb-ai-rfq-form') {
         e.preventDefault();
+        if (!requireSignedIn('broadcast an RFQ')) return;
         const isExt = e.target.id === 'kb-doc-extract-form';
         const title = document.getElementById(isExt ? 'ext-prod-input' : 'airfq-title')?.value || '180 GSM Combed Single Jersey';
         const comp = document.getElementById(isExt ? 'ext-comp-input' : 'airfq-specs')?.value || '100% Cotton';
@@ -8328,390 +8282,257 @@
         const city = document.getElementById(isExt ? 'ext-city-input' : 'airfq-city')?.value || 'Mumbai';
         const qc = document.getElementById(isExt ? 'ext-qc-input' : 'airfq-qc')?.value || 'ASTM D5430 4-Point Inspection';
         const docs = document.getElementById(isExt ? 'ext-docs-input' : 'airfq-docs')?.value || 'OEKO-TEX & Mill Test Report';
-        const newRfq = {
-          id: 'rfq-' + Date.now(),
-          rfq_number: 'RFQ-2026-' + Math.floor(1300 + Math.random() * 600),
-          buyer_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-buyer-1',
-          buyer_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          buyer_company: ACTIVE_USER ? ACTIVE_USER.company_name : 'Aria Apparel Exports Pvt Ltd',
-          product_id: 'prod-01',
-          category: 'Knitted Fabric',
-          title: title,
-          composition: comp,
-          gsm: gsm,
-          quantity: qty,
-          required_qty: qty,
-          unit: 'kg',
-          target_price: price,
-          required_specs: `${comp} • ${gsm} GSM • QA: ${qc} • Docs: ${docs}`,
-          delivery_city: city,
-          required_days: 12,
-          status: 'OPEN',
-          created_at: '2026-11-15'
-        };
-        DB.rfqs.unshift(newRfq);
-        normalizeDatabase(DB);
-        saveDatabase();
+        const res = await apiRequest('/rfqs', {
+          method: 'POST',
+          body: {
+            product_id: 'prod-01',
+            material_category: 'Knitted Fabric',
+            title,
+            composition: comp,
+            gsm,
+            required_qty: qty,
+            unit: 'kg',
+            target_price: price,
+            required_specs: `${comp} • ${gsm} GSM • QA: ${qc} • Docs: ${docs}`,
+            delivery_city: city,
+            required_delivery_days: 12,
+          },
+        });
+        if (!res.ok) return;
         closeModal();
+        const rfqNum = res.data.rfq?.rfq_number || 'RFQ-NEW';
         const cop = ensureCopilotState();
         cop.chatHistory.push({
           role: 'assistant',
           badge: 'Verified Platform Data',
-          title: `Created B2B RFQ ${newRfq.rfq_number}`,
-          body: `Broadcasted ${newRfq.rfq_number} (${newRfq.title}, ${qty} kg @ target ₹${price}/kg) with QA requirements (${qc}).`
+          title: `Created B2B RFQ ${rfqNum}`,
+          body: `Broadcasted ${rfqNum} (${title}, ${qty} kg @ target ₹${price}/kg) with QA requirements (${qc}).`
         });
-        renderApp();
-        showToast('AI RFQ Created', `RFQ ${newRfq.rfq_number} broadcasted to verified mills!`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('AI RFQ Created', `RFQ ${rfqNum} broadcasted to verified mills!`, 'success');
         return;
       } else if (e.target.id === 'kb-negotiation-form') {
         e.preventDefault();
+        if (!requireSignedIn('send negotiation proposals')) return;
         const qId = e.target.getAttribute('data-quote-id');
-        const recOrg = e.target.getAttribute('data-recipient-org') || 'org-seller-1';
         const draft = document.getElementById('neg-draft-input')?.value || '';
-        const quote = (DB.quotations || []).find(q => q.id === qId);
-        if (quote) {
-          quote.status = 'REVISION_REQUESTED';
-          quote.revision_number = Number(quote.revision_number || 1) + 1;
-        }
-        DB.messages.unshift({
-          id: 'msg-' + Date.now(),
-          thread_context_type: 'QUOTATION',
-          thread_context_id: quote ? quote.quote_number : 'QT-2026-501',
-          sender_user_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-buyer-1',
-          sender_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          recipient_org_id: recOrg,
-          subject: `Commercial Rate & SLA Negotiation — ${quote ? quote.quote_number : 'Quotation'}`,
-          body: draft,
-          is_read: false,
-          created_at: '2026-11-15 14:20'
+        const res = await apiRequest(`/quotations/${encodeURIComponent(qId)}/revise`, {
+          method: 'POST',
+          body: { message: draft },
         });
-        normalizeDatabase(DB);
-        saveDatabase();
+        if (!res.ok) return;
         closeModal();
-        renderApp();
+        await bootstrapFromServer({ preservePage: true });
         showToast('Negotiation Proposal Sent', 'Sent negotiation message to supplier and requested quote revision.', 'success');
         return;
       } else if (e.target.id === 'kb-login-form') {
         e.preventDefault();
-        const role = STATE.loginSelectedRole || 'BUYER';
         const email = (document.getElementById('login-email-input')?.value || '').trim().toLowerCase();
-        let matched = DB.users.find(u => u.email.toLowerCase() === email) || DB.users.find(u => u.role === role) || DB.users[0];
-        if (matched.account_status === 'SUSPENDED') {
-          showToast('Account Suspended', 'This account has been suspended by Platform Governance.', 'error');
-          return;
-        }
-        ACTIVE_USER = matched;
-        saveActiveSession();
-        STATE.currentPage = getRoleDashboardPage(matched.role);
+        const password = document.getElementById('login-password-input')?.value || '';
+        const res = await apiRequest('/auth/login', {
+          method: 'POST',
+          body: { email, password },
+          errTitle: 'Sign In Failed',
+          skipAuthReset: true,
+        });
+        if (!res.ok) return;
+        ACTIVE_USER = res.data.user;
+        await bootstrapFromServer({ preservePage: false });
+        STATE.currentPage = getRoleDashboardPage(ACTIVE_USER.role);
+        savePageState();
         renderApp();
         window.scrollTo({ top: 0, behavior: 'smooth' });
-        showToast('Signed In', `Signed in as ${matched.name} (${matched.role})`, 'success');
+        showToast('Signed In', `Signed in as ${ACTIVE_USER.name} (${ACTIVE_USER.role})`, 'success');
       } else if (e.target.id === 'kb-rfq-form') {
         e.preventDefault();
+        if (!requireSignedIn('broadcast a bulk RFQ')) return;
         const pid = e.target.getAttribute('data-product-id');
-        const p = DB.products.find(x => x.id === pid) || DB.products[0];
+        const p = (DB.products || []).find(x => x.id === pid) || DB.products[0];
         const qty = Number(document.getElementById('rfq-qty-input')?.value || p.moq_qty);
         const price = Number(document.getElementById('rfq-price-input')?.value || p.price_per_unit);
         const city = document.getElementById('rfq-city-input')?.value || 'Mumbai';
         const specs = document.getElementById('rfq-specs-input')?.value || p.composition;
-        const newRfq = {
-          id: 'rfq-' + Date.now(),
-          rfq_number: 'RFQ-2026-' + Math.floor(1200 + Math.random() * 700),
-          buyer_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-buyer-1',
-          buyer_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          buyer_company: ACTIVE_USER ? ACTIVE_USER.company_name : 'Aria Apparel Exports Pvt Ltd',
-          product_id: p.id,
-          category: p.subcategory,
-          title: `Bulk Requirement: ${p.product_name}`,
-          quantity: qty,
-          required_qty: qty,
-          unit: p.moq_unit,
-          target_price: price,
-          required_specs: specs,
-          delivery_city: city,
-          required_days: p.lead_time_days,
-          status: 'OPEN',
-          quotes_count: 0,
-          created_at: '2026-11-14'
-        };
-        DB.rfqs.unshift(newRfq);
-        DB.notifications.unshift({
-          id: 'notif-' + Date.now(),
-          recipient_org_id: p.seller_org_id || 'org-seller-1',
-          event_category: 'MATCHING_RFQ',
-          title: `Smart-Matched RFQ: ${newRfq.rfq_number}`,
-          message: `${newRfq.title} (${qty} ${p.moq_unit}) matches your mill capabilities.`
+        const res = await apiRequest('/rfqs', {
+          method: 'POST',
+          body: {
+            product_id: p.id,
+            material_category: p.subcategory || p.parent_group,
+            title: `Bulk Requirement: ${p.product_name}`,
+            composition: p.composition,
+            gsm: p.gsm,
+            required_qty: qty,
+            unit: p.moq_unit,
+            target_price: price,
+            required_specs: specs,
+            delivery_city: city,
+            required_delivery_days: p.lead_time_days,
+          },
         });
-        saveDatabase();
+        if (!res.ok) return;
         closeModal();
-        showToast('Bulk RFQ Broadcasted', `RFQ ${newRfq.rfq_number} broadcasted & smart-matched with verified mills!`, 'success');
         if (ACTIVE_USER && ACTIVE_USER.role === 'BUYER') {
           STATE.currentPage = 'buyer-dashboard';
           STATE.buyerTab = 'rfqs';
-          renderApp();
         }
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Bulk RFQ Broadcasted', `RFQ ${res.data.rfq?.rfq_number || ''} broadcasted & smart-matched with verified mills!`, 'success');
       } else if (e.target.id === 'kb-sample-form') {
         e.preventDefault();
+        if (!requireSignedIn('request a mill sample')) return;
         const pid = e.target.getAttribute('data-product-id');
-        const p = DB.products.find(x => x.id === pid) || DB.products[0];
         const sType = document.getElementById('sample-type-input')?.value || '5 Meter Yardage Cut';
-        const newSample = {
-          id: 'smp-' + Date.now(),
-          sample_number: 'SMP-2026-' + Math.floor(400 + Math.random() * 500),
-          buyer_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-buyer-1',
-          buyer_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          buyer_company: ACTIVE_USER ? ACTIVE_USER.company_name : 'Aria Apparel Exports Pvt Ltd',
-          seller_id: p.seller_id,
-          seller_org_id: p.seller_org_id || 'org-seller-1',
-          seller_company: p.supplier_name,
-          product_id: p.id,
-          product_name: p.product_name,
-          sample_type: sType,
-          requested_specs: sType,
-          qty: 5,
-          unit: p.moq_unit,
-          fee_inr: 950,
-          courier_awb: 'BLUEDART-' + Math.floor(80000000 + Math.random() * 19999999),
-          status: 'Sample Requested',
-          approval_status: 'Sample Requested',
-          created_at: '2026-11-14'
-        };
-        DB.samples.unshift(newSample);
-        normalizeDatabase(DB);
-        saveDatabase();
+        const res = await apiRequest('/samples', {
+          method: 'POST',
+          body: { product_id: pid, sample_type: sType, requested_specs: sType },
+        });
+        if (!res.ok) return;
         closeModal();
-        showToast('Sample Requested', `Sample Order ${newSample.sample_number} sent to mill!`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Sample Requested', `Sample Order ${res.data.sample?.sample_number || ''} sent to mill!`, 'success');
       } else if (e.target.id === 'kb-direct-order-form') {
         e.preventDefault();
+        if (!requireSignedIn('place a bulk order')) return;
         const pid = e.target.getAttribute('data-product-id');
-        const p = DB.products.find(x => x.id === pid) || DB.products[0];
-        const qty = Number(document.getElementById('direct-order-qty')?.value || p.moq_qty);
+        const qty = Number(document.getElementById('direct-order-qty')?.value || 500);
         const terms = document.getElementById('direct-order-terms')?.value || '30% Advance';
         const addr = document.getElementById('direct-order-addr')?.value || 'Mumbai';
-        const lc = calculateLandedCost(p.price_per_unit, qty);
-        const newOrd = {
-          id: 'ord-' + Date.now(),
-          order_number: 'ORD-2026-' + Math.floor(9300 + Math.random() * 600),
-          buyer_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          seller_org_id: p.seller_org_id || 'org-seller-1',
-          product_id: p.id,
-          product_name: p.product_name,
-          product_title: p.product_name,
-          quantity: qty,
-          unit: p.moq_unit,
-          unit_price: p.price_per_unit,
-          shipping_cost: lc.freight,
-          total_amount: lc.grandTotal,
-          grand_total_inr: lc.grandTotal,
-          payment_terms: terms,
-          delivery_address: addr,
-          order_stage: 'Production Pending',
-          order_status: 'Production Pending',
-          timeline: [{ stage: 'Direct Bulk Order Placed', timestamp: '2026-11-14', actor_role: 'BUYER', actor_name: ACTIVE_USER ? ACTIVE_USER.full_name : 'Buyer' }]
-        };
-        DB.orders.unshift(newOrd);
-        normalizeDatabase(DB);
-        saveDatabase();
+        const res = await apiRequest('/orders', {
+          method: 'POST',
+          body: { product_id: pid, quantity: qty, payment_terms: terms, delivery_address: addr },
+        });
+        if (!res.ok) return;
         closeModal();
-        showToast('Bulk Order Placed', `Purchase Order ${newOrd.order_number} issued to ${p.supplier_name}!`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Bulk Order Placed', `Purchase Order ${res.data.order?.order_number || ''} issued!`, 'success');
       } else if (e.target.id === 'kb-message-form') {
         e.preventDefault();
+        if (!requireSignedIn('send trade messages')) return;
         const recOrg = e.target.getAttribute('data-recipient-org') || 'org-seller-1';
         const ctxType = e.target.getAttribute('data-context-type') || 'RFQ';
         const ctxId = e.target.getAttribute('data-context-id') || 'RFQ-2026-1001';
         const subj = document.getElementById('msg-subject-input')?.value || 'Trade Message';
         const body = document.getElementById('msg-body-input')?.value || '';
-        DB.messages.unshift({
-          id: 'msg-' + Date.now(),
-          thread_context_type: ctxType,
-          thread_context_id: ctxId,
-          sender_user_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-buyer-1',
-          sender_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-buyer-1',
-          recipient_org_id: recOrg,
-          subject: subj,
-          body: body,
-          is_read: false,
-          created_at: '2026-11-14 16:00'
+        const res = await apiRequest('/messages', {
+          method: 'POST',
+          body: { recipient_org_id: recOrg, thread_context_type: ctxType, thread_context_id: ctxId, subject: subj, body },
         });
-        saveDatabase();
+        if (!res.ok) return;
         closeModal();
-        renderApp();
+        await bootstrapFromServer({ preservePage: true });
         showToast('Message Sent', `Sent message regarding ${ctxId}.`, 'success');
       } else if (e.target.id === 'kb-dispute-form') {
         e.preventDefault();
+        if (!requireSignedIn('escalate a dispute')) return;
         const ordId = e.target.getAttribute('data-order-id');
         const reason = document.getElementById('dispute-reason-input')?.value || 'Quality discrepancy';
-        const ord = (DB.orders || []).find(o => o.id === ordId);
-        if (ord) {
-          ord.is_disputed = true;
-          ord.dispute_reason = reason;
-          saveDatabase();
-        }
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/dispute`, {
+          method: 'POST',
+          body: { dispute_reason: reason },
+        });
+        if (!res.ok) return;
         closeModal();
-        renderApp();
+        await bootstrapFromServer({ preservePage: true });
         showToast('Dispute Logged', 'Dispute escalated to Admin Governance Console with evidence reference.', 'warn');
       } else if (e.target.id === 'kb-edit-product-form') {
         e.preventDefault();
+        if (!requireSignedIn('edit mill listings')) return;
         const pid = e.target.getAttribute('data-product-id');
-        const prod = (DB.products || []).find(p => p.id === pid);
-        if (prod) {
-          prod.product_name = document.getElementById('edit-lot-name')?.value || prod.product_name;
-          prod.composition = document.getElementById('edit-lot-comp')?.value || prod.composition;
-          prod.finish = document.getElementById('edit-lot-finish')?.value || prod.finish;
-          const gsmVal = document.getElementById('edit-lot-gsm')?.value;
-          if (gsmVal !== '') prod.gsm = Number(gsmVal);
-          prod.price_per_unit = Number(document.getElementById('edit-lot-price')?.value || prod.price_per_unit);
-          prod.moq_qty = Number(document.getElementById('edit-lot-moq')?.value || prod.moq_qty);
-          prod.lead_time_days = Number(document.getElementById('edit-lot-lead')?.value || prod.lead_time_days);
-          normalizeDatabase(DB);
-          saveDatabase();
-        }
+        const gsmVal = document.getElementById('edit-lot-gsm')?.value;
+        const res = await apiRequest(`/products/${encodeURIComponent(pid)}`, {
+          method: 'PATCH',
+          body: {
+            product_name: document.getElementById('edit-lot-name')?.value,
+            composition: document.getElementById('edit-lot-comp')?.value,
+            finish: document.getElementById('edit-lot-finish')?.value,
+            gsm: gsmVal !== '' && gsmVal !== undefined ? Number(gsmVal) : undefined,
+            price_per_unit: Number(document.getElementById('edit-lot-price')?.value),
+            moq_qty: Number(document.getElementById('edit-lot-moq')?.value),
+            lead_time_days: Number(document.getElementById('edit-lot-lead')?.value),
+          },
+        });
+        if (!res.ok) return;
         closeModal();
-        renderApp();
+        await bootstrapFromServer({ preservePage: true });
         showToast('Product Updated', 'Saved technical specifications & commercial pricing.', 'success');
       } else if (e.target.id === 'kb-inspection-form') {
         e.preventDefault();
+        if (!requireSignedIn('submit QA inspection results')) return;
         const iId = e.target.getAttribute('data-insp-id');
-        const insp = (DB.qc_inspections || []).find(i => i.id === iId) || DB.inspections[0];
-        if (insp) {
-          insp.gsm_measured = Number(document.getElementById('insp-gsm-input')?.value || 180.8);
-          insp.actual_gsm = insp.gsm_measured;
-          insp.width_measured_inches = Number(document.getElementById('insp-width-input')?.value || 60.2);
-          insp.shrinkage_pct = Number(document.getElementById('insp-shrink-input')?.value || 2.1);
-          insp.defect_points_per_100sqyd = Number(document.getElementById('insp-defects-input')?.value || 3.2);
-          insp.penalty_points_per_100sqyd = insp.defect_points_per_100sqyd;
-          insp.colour_consistency_grade = document.getElementById('insp-delta-input')?.value || 'Delta-E 0.52';
-          insp.delta_e_cmc = insp.colour_consistency_grade;
-          insp.status = document.getElementById('insp-decision-input')?.value || 'APPROVED';
-          insp.result = insp.status;
-          insp.defect_records = document.getElementById('insp-remarks-input')?.value || '';
-          insp.remarks = insp.defect_records;
-          DB.audit_logs.unshift({
-            id: 'aud-' + Date.now(),
-            actor_user_id: 'user-inspector-1',
-            actor_role: 'INSPECTOR',
-            action_type: `QA_${insp.status}`,
-            target_entity_type: 'INSPECTION',
-            target_entity_id: insp.report_number || insp.id,
-            reason: insp.remarks,
-            created_at: '2026-11-14'
-          });
-          normalizeDatabase(DB);
-          saveDatabase();
-        }
+        const statusVal = document.getElementById('insp-decision-input')?.value || 'APPROVED';
+        const res = await apiRequest(`/inspections/${encodeURIComponent(iId)}/submit`, {
+          method: 'POST',
+          body: {
+            gsm_measured: Number(document.getElementById('insp-gsm-input')?.value || 180.8),
+            width_measured_inches: Number(document.getElementById('insp-width-input')?.value || 60.2),
+            shrinkage_pct: Number(document.getElementById('insp-shrink-input')?.value || 2.1),
+            defect_points_per_100sqyd: Number(document.getElementById('insp-defects-input')?.value || 3.2),
+            colour_consistency_grade: document.getElementById('insp-delta-input')?.value || 'Delta-E 0.52',
+            status: statusVal,
+            remarks: document.getElementById('insp-remarks-input')?.value || '',
+          },
+        });
+        if (!res.ok) return;
         closeModal();
-        renderApp();
-        showToast('QA Inspection Recorded', `Inspection marked as ${insp ? insp.status : 'APPROVED'}.`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('QA Inspection Recorded', `Inspection marked as ${statusVal}.`, 'success');
       } else if (e.target.id === 'kb-profile-edit-form') {
         e.preventDefault();
-        const comp = document.getElementById('prof-company-input')?.value;
-        const nm = document.getElementById('prof-name-input')?.value;
-        const gst = document.getElementById('prof-gst-input')?.value;
-        const docTitle = document.getElementById('prof-doc-input')?.value;
-        if (ACTIVE_USER) {
-          if (comp) ACTIVE_USER.company_name = comp;
-          if (nm) { ACTIVE_USER.name = nm; ACTIVE_USER.full_name = nm; }
-          if (gst) ACTIVE_USER.gst_number = gst;
-          const org = getOrgById(ACTIVE_USER.organization_id);
-          if (org && comp) org.org_name = comp;
-          if (org && gst) org.gstin = gst;
-          if (docTitle) {
-            DB.business_documents.push({
-              id: 'doc-' + Date.now(),
-              organization_id: ACTIVE_USER.organization_id,
-              uploaded_by_user_id: ACTIVE_USER.id,
-              doc_category: 'COMPLIANCE_DOC',
-              doc_title: docTitle,
-              visibility_scope: 'ORG_AND_ADMIN'
-            });
-          }
-          saveDatabase();
-          renderApp();
-        }
+        if (!requireSignedIn('update profile settings')) return;
+        const res = await apiRequest('/profile', {
+          method: 'PATCH',
+          body: {
+            company_name: document.getElementById('prof-company-input')?.value,
+            full_name: document.getElementById('prof-name-input')?.value,
+            gst_number: document.getElementById('prof-gst-input')?.value,
+            doc_title: document.getElementById('prof-doc-input')?.value,
+          },
+        });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
         showToast('Profile Updated', 'Enterprise profile and compliance settings saved.', 'success');
       } else if (e.target.id === 'kb-add-lot-form') {
         e.preventDefault();
-        const name = document.getElementById('new-lot-name')?.value || 'Custom Mill Lot';
-        const subcat = document.getElementById('new-lot-subcat')?.value || 'Poplin / Shirting Fabric';
-        const comp = document.getElementById('new-lot-comp')?.value || '100% Cotton';
-        const gsm = Number(document.getElementById('new-lot-gsm')?.value || 130);
-        const price = Number(document.getElementById('new-lot-price')?.value || 190);
-        const moq = Number(document.getElementById('new-lot-moq')?.value || 1500);
-        const newProd = {
-          id: 'prod-' + Date.now(),
-          product_code: 'KB-LOT-' + Math.floor(900 + Math.random() * 99),
-          product_name: name,
-          parent_group: 'Fabric',
-          subcategory: subcat,
-          category_id: 'cat-fab-poplin',
-          composition: comp,
-          gsm: gsm,
-          price_per_unit: price,
-          moq_qty: moq,
-          moq_unit: 'Meters',
-          available_qty: moq * 6,
-          lead_time_days: 10,
-          stock_status: 'IN_STOCK',
-          listing_status: 'ACTIVE',
-          moderation_status: 'PUBLISHED',
-          seller_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-seller-1',
-          seller_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-seller-1',
-          supplier_name: ACTIVE_USER ? ACTIVE_USER.company_name : 'Suryoday Spinning & Knit Mills',
-          manufacturing_location: 'Surat, Gujarat',
-          certifications: ['ISO 9001', 'OEKO-TEX'],
-          quality_score: 4.9,
-          image_id: 'prod-040',
-          description: `${name} manufactured under strict 4-Point inspection tolerances.`
-        };
-        DB.products.unshift(newProd);
-        saveDatabase();
+        if (!requireSignedIn('publish a mill lot')) return;
+        const res = await apiRequest('/products', {
+          method: 'POST',
+          body: {
+            product_name: document.getElementById('new-lot-name')?.value || 'Custom Mill Lot',
+            subcategory: document.getElementById('new-lot-subcat')?.value || 'Poplin / Shirting Fabric',
+            composition: document.getElementById('new-lot-comp')?.value || '100% Cotton',
+            gsm: Number(document.getElementById('new-lot-gsm')?.value || 130),
+            price_per_unit: Number(document.getElementById('new-lot-price')?.value || 190),
+            moq_qty: Number(document.getElementById('new-lot-moq')?.value || 1500),
+          },
+        });
+        if (!res.ok) return;
         closeModal();
-        renderApp();
-        showToast('Mill Lot Published', `Published ${newProd.product_code} to live B2B catalogue!`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Mill Lot Published', `Published ${res.data.product?.product_code || ''} to live B2B catalogue!`, 'success');
       } else if (e.target.id === 'kb-submit-quote-form') {
         e.preventDefault();
+        if (!requireSignedIn('submit a mill quotation')) return;
         const rfqId = e.target.getAttribute('data-rfq-id');
-        const rfq = DB.rfqs.find(r => r.id === rfqId) || DB.rfqs[0];
-        const price = Number(document.getElementById('quote-price-input')?.value || rfq.target_price);
-        const days = Number(document.getElementById('quote-days-input')?.value || 10);
-        const notes = document.getElementById('quote-notes-input')?.value || '';
-        const newQuote = {
-          id: 'qt-' + Date.now(),
-          quote_number: 'QT-2026-' + Math.floor(800 + Math.random() * 199),
-          rfq_id: rfq.id,
-          rfq_number: rfq.rfq_number,
-          seller_id: ACTIVE_USER ? ACTIVE_USER.id : 'user-seller-1',
-          seller_org_id: ACTIVE_USER ? ACTIVE_USER.organization_id : 'org-seller-1',
-          seller_company: ACTIVE_USER ? ACTIVE_USER.company_name : 'Suryoday Spinning & Knit Mills',
-          offered_price: price,
-          moq: rfq.quantity || rfq.required_qty || 1000,
-          moq_qty: rfq.quantity || rfq.required_qty || 1000,
-          lead_time_days: days,
-          shipping_cost: 4500,
-          freight_inr: 4500,
-          gst_pct: 5,
-          grand_total_inr: Math.round((price * (rfq.quantity || rfq.required_qty || 1000)) * 1.05 + 4500),
-          validity_days: 7,
-          notes: notes,
-          quality_specs_note: notes,
-          technical_match_score: 98.5,
-          revision_number: 1,
-          status: 'SUBMITTED',
-          created_at: '2026-11-14'
-        };
-        DB.quotations.unshift(newQuote);
-        normalizeDatabase(DB);
-        saveDatabase();
+        const res = await apiRequest('/quotations', {
+          method: 'POST',
+          body: {
+            rfq_id: rfqId,
+            offered_price: Number(document.getElementById('quote-price-input')?.value),
+            lead_time_days: Number(document.getElementById('quote-days-input')?.value || 10),
+            notes: document.getElementById('quote-notes-input')?.value || '',
+          },
+        });
+        if (!res.ok) return;
         closeModal();
-        renderApp();
-        showToast('Quotation Submitted', `Binding Mill Quotation ${newQuote.quote_number} sent to buyer!`, 'success');
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Quotation Submitted', `Binding Mill Quotation ${res.data.quotation?.quote_number || ''} sent to buyer!`, 'success');
       }
       if (DB) normalizeDatabase(DB);
     });
 
-    // Boot Application
+    // Boot Application from Live Supabase PostgreSQL API
     window.addEventListener('DOMContentLoaded', () => {
       renderApp();
+      bootstrapFromServer({ preservePage: true });
     });
     renderApp();
   </script>
