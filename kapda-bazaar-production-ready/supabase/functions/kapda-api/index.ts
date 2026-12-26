@@ -44,6 +44,22 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
 }
 
+function pickImageIdForProduct(parentGroup = "", subcategory = "") {
+  const hay = `${parentGroup} ${subcategory}`.toLowerCase();
+  if (hay.includes("denim")) return "denim-indigo-002";
+  if (hay.includes("polyester") && hay.includes("yarn")) return "polyester-yarn-003";
+  if (hay.includes("yarn")) return "cotton-yarn-003";
+  if (hay.includes("raw") || hay.includes("fibre") || hay.includes("cotton bale")) return "raw-cotton-001";
+  if (hay.includes("poplin") || hay.includes("shirting")) return "woven-poplin-001";
+  if (hay.includes("linen")) return "woven-linen-006";
+  if (hay.includes("twill") || hay.includes("chino")) return "woven-twill-002";
+  if (hay.includes("print")) return "printed-digital-004";
+  if (hay.includes("greige") || hay.includes("grey")) return "greige-cotton-001";
+  if (hay.includes("technical") || hay.includes("aramid")) return "tech-aramid-010";
+  if (hay.includes("terry") || hay.includes("fleece")) return "knitted-terry-004";
+  return "knitted-jersey-001";
+}
+
 function nowStamp(): string {
   return new Date().toISOString().slice(0, 16).replace("T", " ");
 }
@@ -984,7 +1000,7 @@ Deno.serve(async (req: Request) => {
       const product = await insertRow(admin, "products", {
         id: pid,
         product_code: pcode,
-        image_id: String(body.image_id || "knitted-jersey-001"),
+        image_id: String(body.image_id || pickImageIdForProduct(String(body.parent_group || ""), String(body.subcategory || ""))),
         seller_org_id: ownerOrg,
         seller_id: actor.id,
         supplier_name: actor.company_name || "Verified Textile Mill",

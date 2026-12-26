@@ -102,6 +102,20 @@ export function createApiRouter(service = createKapdaService({ useEdgeFallback: 
         result = await service.getProducts(url.searchParams, accessToken, refreshToken);
       } else if (method === 'POST' && path === '/ai/match') {
         result = await service.aiMatch(body);
+      } else if (method === 'GET' && path === '/ai/status') {
+        result = await service.aiStatus();
+      } else if (method === 'POST' && path === '/ai/copilot') {
+        result = await service.aiCopilot(body);
+        emitMetric('ai.copilot', 1, { outcome: result.status === 200 ? 'success' : 'error' });
+      } else if (method === 'POST' && path === '/ai/parse-requirement') {
+        result = await service.aiParseRequirement(body);
+      } else if (method === 'POST' && path === '/ai/analyze-image') {
+        result = await service.aiAnalyzeImage(body);
+        emitMetric('ai.vision_search', 1, { outcome: result.status === 200 ? 'success' : 'error' });
+      } else if (method === 'POST' && path === '/ai/extract-spec') {
+        result = await service.aiExtractSpec(body);
+      } else if (method === 'POST' && path === '/ai/negotiate') {
+        result = await service.aiNegotiate(body);
       } else if (method === 'GET' && path === '/forecast') {
         result = await service.forecast(url.searchParams.get('category'));
       } else if (method === 'POST' && path === '/ai/deadstock') {

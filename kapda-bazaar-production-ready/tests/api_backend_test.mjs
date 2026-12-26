@@ -286,3 +286,79 @@ test('live Auth, RBAC, AI endpoints, and cross-session Postgres persistence work
   );
   assert.equal(wrongCurrPw.status, 401);
 });
+
+test('new AI Copilot, NL Parser, Image Analysis, Spec Extractor, and Negotiation endpoints respond cleanly', async () => {
+  const statusRes = await callApi(handleApi, 'GET', '/ai/status');
+  assert.equal(statusRes.status, 200);
+  assert.equal(statusRes.data.ok, true);
+  assert.equal(typeof statusRes.data.configured, 'boolean');
+  assert.ok(statusRes.data.provider);
+
+  const emptyCopilot = await callApi(handleApi, 'POST', '/ai/copilot', { prompt: '   ' });
+  assert.equal(emptyCopilot.status, 400);
+
+  const copilotRes = await callApi(handleApi, 'POST', '/ai/copilot', {
+    prompt: 'Compare the top cotton jersey supplier with the other one',
+    query_spec: { material: 'Knitted Fabric', composition: '100% Cotton', gsm: 180, quantity: 1000 },
+  });
+  assert.equal(copilotRes.status, 200);
+  assert.equal(copilotRes.data.ok, true);
+  assert.ok(['live_llm', 'deterministic_fallback'].includes(copilotRes.data.mode));
+
+  const emptyParse = await callApi(handleApi, 'POST', '/ai/parse-requirement', { text: '' });
+  assert.equal(emptyParse.status, 400);
+
+  const parseRes = await callApi(handleApi, 'POST', '/ai/parse-requirement', {
+    text: '180 GSM combed cotton single jersey 1500 kg under 250',
+    baseline: { category: 'Single Jersey Knit', gsm: 180, quantity: 1500, max_price: 250 },
+  });
+  assert.equal(parseRes.status, 200);
+  assert.equal(parseRes.data.ok, true);
+  assert.ok(parseRes.data.parsed);
+
+  const imgRes = await callApi(handleApi, 'POST', '/ai/analyze-image', {
+    filename: 'indigo-denim-swatch.jpg',
+    preset_hint: '3x1 Rope-Dyed Indigo Twill Denim Swatch',
+    pixel_stats: { avgR: 42, avgG: 56, avgB: 96 },
+  });
+  assert.equal(imgRes.status, 200);
+  assert.equal(imgRes.data.ok, true);
+  assert.ok(imgRes.data.analysis);
+  assert.equal(imgRes.data.analysis.detected_category, 'Denim');
+  assert.ok(imgRes.data.analysis.suggested_sourcing_category);
+  assert.ok(imgRes.data.analysis.surface_notes);
+
+  const emptyExtract = await callApi(handleApi, 'POST', '/ai/extract-spec', { document_text: '' });
+  assert.equal(emptyExtract.status, 400);
+
+  const extractRes = await callApi(handleApi, 'POST', '/ai/extract-spec', {
+    filename: 'bom.txt',
+    document_text: '180 GSM 100% Combed Cotton Single Jersey Knit, 60 inch width, 2000 kg, budget ₹240/kg',
+  });
+  assert.equal(extractRes.status, 200);
+  assert.equal(extractRes.data.ok, true);
+  assert.equal(extractRes.data.extracted.gsm, 180);
+  assert.equal(extractRes.data.extracted.width_inches, 60);
+  assert.equal(extractRes.data.extracted.quantity, 2000);
+  assert.equal(extractRes.data.extracted.target_price, 240);
+
+  const negEn = await callApi(handleApi, 'POST', '/ai/negotiate', {
+    tone: 'professional',
+    quote: { quote_number: 'QT-101', seller_company: 'Test Mills', offered_price: 250, lead_time_days: 12 },
+    rfq: { rfq_number: 'RFQ-202', quantity: 1000, unit: 'kg', target_price: 235, required_days: 10 },
+    landed_cost: { effectivePerUnit: 267 },
+  });
+  assert.equal(negEn.status, 200);
+  assert.equal(negEn.data.ok, true);
+  assert.ok(negEn.data.draft.includes('QT-101') || negEn.data.draft.includes('235'));
+
+  const negHi = await callApi(handleApi, 'POST', '/ai/negotiate', {
+    tone: 'hinglish',
+    quote: { quote_number: 'QT-101', seller_company: 'Test Mills', offered_price: 250, lead_time_days: 12 },
+    rfq: { rfq_number: 'RFQ-202', quantity: 1000, unit: 'kg', target_price: 235, required_days: 10 },
+    landed_cost: { effectivePerUnit: 267 },
+  });
+  assert.equal(negHi.status, 200);
+  assert.equal(negHi.data.ok, true);
+  assert.ok(negHi.data.draft.length > 40);
+});

@@ -18,6 +18,30 @@ import {
   createAdminSupabaseClient,
   invokeSupabaseEdgeFunction,
 } from './supabase-client.mjs';
+import {
+  getAiStatus,
+  generateCopilotReply,
+  parseNaturalLanguageRequirementWithAi,
+  analyzeTextileImageWithAi,
+  extractSpecDocumentWithAi,
+  draftNegotiationWithAi,
+} from './ai-provider.mjs';
+
+function pickImageIdForProduct(parentGroup = '', subcategory = '') {
+  const hay = `${parentGroup} ${subcategory}`.toLowerCase();
+  if (hay.includes('denim')) return 'denim-indigo-002';
+  if (hay.includes('polyester') && hay.includes('yarn')) return 'polyester-yarn-003';
+  if (hay.includes('yarn')) return 'cotton-yarn-003';
+  if (hay.includes('raw') || hay.includes('fibre') || hay.includes('cotton bale')) return 'raw-cotton-001';
+  if (hay.includes('poplin') || hay.includes('shirting')) return 'woven-poplin-001';
+  if (hay.includes('linen')) return 'woven-linen-006';
+  if (hay.includes('twill') || hay.includes('chino')) return 'woven-twill-002';
+  if (hay.includes('print')) return 'printed-digital-004';
+  if (hay.includes('greige') || hay.includes('grey')) return 'greige-cotton-001';
+  if (hay.includes('technical') || hay.includes('aramid')) return 'tech-aramid-010';
+  if (hay.includes('terry') || hay.includes('fleece')) return 'knitted-terry-004';
+  return 'knitted-jersey-001';
+}
 
 function uid(prefix) {
   return `${prefix}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
@@ -974,6 +998,103 @@ export function createKapdaService({ repo, auth, useEdgeFallback = false } = {})
       return { status: 200, body: { ok: true, forecast: forecastDemand(category || 'Knitted Fabric') } };
     },
 
+    async aiStatus() {
+      return { status: 200, body: { ok: true, ...getAiStatus() } };
+    },
+
+    async aiCopilot(body) {
+      const prompt = String(body?.prompt || '').trim();
+      if (!prompt) {
+        return { status: 400, body: { ok: false, error: 'Prompt text is required.' } };
+      }
+      let products = [];
+      let orgs = [];
+      if (activeRepo) {
+        const raw = await activeRepo.loadRawSnapshot(false);
+        products = (raw.products || []).filter((p) => p && p.moderation_status === 'PUBLISHED');
+        orgs = raw.organizations || [];
+      } else {
+        const client = createPublicSupabaseClient();
+        const [pRes, oRes] = await Promise.all([
+          client.from('products').select('*').eq('moderation_status', 'PUBLISHED'),
+          client.from('organizations').select('*'),
+        ]);
+        products = pRes.data || [];
+        orgs = oRes.data || [];
+      }
+      const querySpec = body?.query_spec && typeof body.query_spec === 'object' ? body.query_spec : {};
+      const matchRes = evaluateSupplierMatching(querySpec, products, orgs);
+      const activeProduct = products.find((p) => p.id === body?.active_product_id) || products[0] || null;
+      const otherProduct =
+        products.find((p) => p.id === body?.other_product_id && p.id !== activeProduct?.id) ||
+        products.find((p) => p.seller_org_id !== activeProduct?.seller_org_id) ||
+        null;
+      const reply = await generateCopilotReply({
+        prompt,
+        querySpec,
+        activeProduct,
+        otherProduct,
+        matches: matchRes.recommendations || [],
+        chatHistory: body?.chat_history || [],
+      });
+      return { status: 200, body: { ok: true, ...reply } };
+    },
+
+    async aiParseRequirement(body) {
+      const rawText = String(body?.text || body?.prompt || '').trim();
+      if (!rawText) {
+        return { status: 400, body: { ok: false, error: 'Requirement text is required.' } };
+      }
+      const parsed = await parseNaturalLanguageRequirementWithAi(rawText, body?.baseline || {});
+      return { status: 200, body: { ok: true, ...parsed } };
+    },
+
+    async aiAnalyzeImage(body) {
+      let categories = [];
+      try {
+        if (activeRepo) {
+          const raw = await activeRepo.loadRawSnapshot(false);
+          categories = (raw.product_categories || []).map((c) => c.category_name).filter(Boolean);
+        } else {
+          const client = createPublicSupabaseClient();
+          const { data } = await client.from('product_categories').select('category_name').limit(40);
+          categories = (data || []).map((c) => c.category_name).filter(Boolean);
+        }
+      } catch {
+        categories = [];
+      }
+      const result = await analyzeTextileImageWithAi({
+        imageDataUrl: body?.image_data_url || null,
+        filename: String(body?.filename || ''),
+        presetHint: String(body?.preset_hint || ''),
+        pixelStats: body?.pixel_stats || null,
+        categories,
+      });
+      return { status: 200, body: { ok: true, ...result } };
+    },
+
+    async aiExtractSpec(body) {
+      const result = await extractSpecDocumentWithAi({
+        documentText: String(body?.document_text || ''),
+        filename: String(body?.filename || ''),
+      });
+      if (!result.ok) {
+        return { status: 400, body: result };
+      }
+      return { status: 200, body: result };
+    },
+
+    async aiNegotiate(body) {
+      const result = await draftNegotiationWithAi({
+        quote: body?.quote || {},
+        rfq: body?.rfq || {},
+        landedCost: body?.landed_cost || {},
+        tone: String(body?.tone || 'professional'),
+        customInstruction: String(body?.instruction || ''),
+      });
+      return { status: 200, body: result };
+    },
+
     async deadstockRisk(body) {
       return {
         status: 200,
@@ -1522,7 +1643,7 @@ export async function executeAuthenticatedMutation({
     const product = await repo.insertRow('products', {
       id: pid,
       product_code: pcode,
-      image_id: String(body.image_id || 'knitted-jersey-001'),
+      image_id: String(body.image_id || pickImageIdForProduct(body.parent_group, body.subcategory)),
       seller_org_id: orgId,
       seller_id: actor.id,
       supplier_name: actor.company_name || 'Verified Textile Mill',
