@@ -293,10 +293,34 @@ function scopeDatasetForActor(
       ? (raw.users || []).map(sanitizeUserForClient)
       : [sanitizeUserForClient(actor), ...sellerProfiles];
 
+  const visibleOrgIds = new Set<string>([actorOrg]);
+  orgs.forEach((o) => {
+    if (o.primary_role === "SELLER" || o.primary_role === "LOGISTICS" || o.primary_role === "INSPECTOR") {
+      visibleOrgIds.add(String(o.id));
+    }
+  });
+  for (const r of rfqs) visibleOrgIds.add(String(r.buyer_org_id || ""));
+  for (const o of orders) {
+    visibleOrgIds.add(String(o.buyer_org_id || ""));
+    visibleOrgIds.add(String(o.seller_org_id || ""));
+  }
+  for (const s of shipments) {
+    visibleOrgIds.add(String(s.buyer_org_id || ""));
+    visibleOrgIds.add(String(s.seller_org_id || ""));
+    visibleOrgIds.add(String(s.logistics_org_id || ""));
+  }
+  for (const m of messages) {
+    visibleOrgIds.add(String(m.sender_org_id || ""));
+    visibleOrgIds.add(String(m.recipient_org_id || ""));
+  }
+  const scopedOrgs = actorRole === "ADMIN"
+    ? orgs
+    : orgs.filter((o) => visibleOrgIds.has(String(o.id)));
+
   const prefs = (raw.user_preferences || []).find((p) => p.user_id === actor.id);
 
   return {
-    organizations: orgs,
+    organizations: scopedOrgs,
     users,
     business_verification,
     manufacturing_capabilities: raw.manufacturing_capabilities || [],
@@ -315,9 +339,8 @@ function scopeDatasetForActor(
     messages,
     notifications,
     audit_logs,
-    sourcing_list: prefs?.sourcing_list || ["prod-01", "prod-03", "prod-05", "prod-06"],
-    compare_materials_list:
-      prefs?.compare_materials_list || ["prod-01", "prod-02", "prod-05", "prod-06"],
+    sourcing_list: prefs?.sourcing_list || [],
+    compare_materials_list: prefs?.compare_materials_list || [],
     contact_inquiries: actorRole === "ADMIN" ? raw.contact_inquiries || [] : [],
   };
 }
@@ -950,6 +973,11 @@ Deno.serve(async (req: Request) => {
         return json(403, { ok: false, error: "Only Sellers or Admins can publish mill lots." });
       }
       const moq = Math.max(1, Number(body.moq_qty || 1500));
+      const unit = String(body.moq_unit || "Meters").trim() || "Meters";
+      const availQty =
+        body.available_stock_qty !== undefined && body.available_stock_qty !== ""
+          ? Math.max(0, Number(body.available_stock_qty))
+          : moq * 6;
       const pid = uid("prod");
       const pcode = `KB-LOT-${Math.floor(900 + Math.random() * 8900)}`;
       const ownerOrg = role === "ADMIN" && body.seller_org_id ? String(body.seller_org_id) : orgId;
@@ -965,20 +993,24 @@ Deno.serve(async (req: Request) => {
         parent_group: String(body.parent_group || "Fabric"),
         subcategory: String(body.subcategory || "Poplin / Shirting Fabric"),
         composition: String(body.composition || "100% Cotton"),
-        gsm: body.gsm ? Number(body.gsm) : 130,
+        gsm: body.gsm ? Number(body.gsm) : null,
+        yarn_count: body.yarn_count ? String(body.yarn_count) : null,
         finish: String(body.finish || "Mill Standard Finish"),
+        colour: body.colour ? String(body.colour) : null,
         price_per_unit: Math.max(1, Number(body.price_per_unit || 190)),
         moq_qty: moq,
-        moq_unit: String(body.moq_unit || "Meters"),
+        moq_unit: unit,
         manufacturing_location: String(
-          actor.city ? `${actor.city}, ${actor.state || "India"}` : "Surat, Gujarat",
+          body.manufacturing_location || (actor.city ? `${actor.city}, ${actor.state || "India"}` : "Surat, Gujarat"),
         ),
-        lead_time_days: Number(body.lead_time_days || 10),
-        certifications: ["ISO 9001:2015", "OEKO-TEX Standard 100"],
-        applications: ["Fabric", String(body.subcategory || "Mill Lot"), "Export & Commercial Production"],
-        description: `${String(body.product_name || "Custom Mill Lot")} manufactured under 4-Point inspection tolerances.`,
+        lead_time_days: Math.max(1, Number(body.lead_time_days || 10)),
+        certifications: Array.isArray(body.certifications) && body.certifications.length
+          ? body.certifications.map(String)
+          : (Array.isArray(actor.certifications) && actor.certifications.length ? actor.certifications : ["ISO 9001:2015"]),
+        applications: [String(body.parent_group || "Fabric"), String(body.subcategory || "Mill Lot"), "Commercial & Export Production"],
+        description: String(body.description || `${String(body.product_name || "Custom Mill Lot")} manufactured under 4-Point inspection tolerances.`),
         quality_score: Number(actor.quality_score || 4.8),
-        stock_status: "IN_STOCK",
+        stock_status: availQty > 0 ? "IN_STOCK" : "PRODUCTION_ORDER",
         moderation_status: "PUBLISHED",
         listing_status: "ACTIVE",
         is_demo: false,
@@ -987,12 +1019,12 @@ Deno.serve(async (req: Request) => {
         id: uid("inv"),
         product_id: pid,
         seller_org_id: ownerOrg,
-        available_stock_qty: moq * 6,
+        available_stock_qty: availQty,
         reserved_stock_qty: 0,
-        monthly_production_capacity: moq * 12,
-        unit: product.moq_unit,
-        warehouse_location: `${actor.city || "Surat"} Bay #1`,
-        batch_age_days: 5,
+        monthly_production_capacity: Math.max(moq * 4, availQty * 2),
+        unit,
+        warehouse_location: String(body.warehouse_location || `${actor.city || "Mill"} Warehouse`),
+        batch_age_days: 1,
       });
       return json(201, {
         ok: true,
@@ -1332,9 +1364,12 @@ Deno.serve(async (req: Request) => {
     }
 
     if (method === "PATCH" && route === "/profile") {
-      const userPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-      const orgPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      const nowIso = new Date().toISOString();
+      const userPatch: Record<string, unknown> = { updated_at: nowIso };
+      const orgPatch: Record<string, unknown> = { updated_at: nowIso };
+      const mfgPatch: Record<string, unknown> = {};
       if (body.full_name) userPatch.full_name = String(body.full_name).trim();
+      if (body.mobile_number !== undefined) userPatch.mobile_number = String(body.mobile_number).trim() || null;
       if (body.company_name) {
         userPatch.company_name = String(body.company_name).trim();
         orgPatch.org_name = userPatch.company_name;
@@ -1343,16 +1378,44 @@ Deno.serve(async (req: Request) => {
         userPatch.gst_number = String(body.gst_number).trim().toUpperCase();
         orgPatch.gstin = userPatch.gst_number;
       }
+      if (body.pan) orgPatch.pan = String(body.pan).trim().toUpperCase();
+      if (body.city) {
+        userPatch.city = String(body.city).trim();
+        orgPatch.city = userPatch.city;
+      }
+      if (body.state) {
+        userPatch.state = String(body.state).trim();
+        orgPatch.state = userPatch.state;
+      }
+      if (body.website !== undefined) orgPatch.website = String(body.website).trim() || null;
+      if (body.monthly_capacity !== undefined) {
+        userPatch.monthly_capacity = String(body.monthly_capacity).trim() || null;
+        mfgPatch.monthly_capacity_summary = userPatch.monthly_capacity;
+      }
+      if (body.machinery_summary !== undefined) {
+        userPatch.machinery_summary = String(body.machinery_summary).trim() || null;
+        mfgPatch.machinery_details = userPatch.machinery_summary;
+      }
       const updatedUser = await updateRow(admin, "users", String(actor.id), userPatch);
       await updateRow(admin, "organizations", orgId, orgPatch);
-      if (body.doc_title) {
+      if (role === "SELLER" && Object.keys(mfgPatch).length > 0) {
+        const { data: existingMfg } = await admin
+          .from("manufacturing_capabilities")
+          .select("id")
+          .eq("seller_org_id", orgId)
+          .maybeSingle();
+        if (existingMfg?.id) {
+          await admin.from("manufacturing_capabilities").update(mfgPatch).eq("id", existingMfg.id);
+        }
+      }
+      if (body.doc_title && String(body.doc_title).trim()) {
         await insertRow(admin, "business_documents", {
           id: uid("doc"),
           organization_id: orgId,
           uploaded_by_user_id: actor.id,
           doc_category: "COMPLIANCE_DOC",
-          doc_title: String(body.doc_title),
-          file_name: String(body.doc_title),
+          doc_title: String(body.doc_title).trim(),
+          file_name: String(body.doc_title).trim(),
           visibility_scope: "ORG_AND_ADMIN",
           linked_entity_id: orgId,
         });

@@ -41,11 +41,23 @@ async function callApi(handleApi, method, pathStr, body = undefined, cookie = ''
   return { status: res.status, headers: res.headers, data, cookie: extractCookieHeader(res) };
 }
 
-test('frontend/index.html and index.html are identical and contain no localStorage persistence', () => {
+test('frontend/index.html and index.html are identical and contain no hardcoded credentials or dummy seeds', () => {
   const fHtml = fs.readFileSync(path.join(rootDir, 'frontend', 'index.html'), 'utf8');
   const rHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
   assert.equal(fHtml, rHtml);
-  assert.equal(/localStorage\./.test(fHtml), false);
+  for (const pat of [
+    /localStorage\./,
+    /Kapda@2026/,
+    /Buyer@2026/,
+    /Enterprise@2026/,
+    /EXPANDED_INVENTORY_DATA/,
+    /EXPANDED_PRODUCTS_DATA/,
+    /Vikramaditya/,
+    /reviewLedger/,
+  ]) {
+    assert.equal(pat.test(fHtml), false, `Found forbidden pattern ${pat} in frontend/index.html`);
+    assert.equal(pat.test(rHtml), false, `Found forbidden pattern ${pat} in index.html`);
+  }
 });
 
 test('domain RBAC and inventory sanitization rules hold', () => {
@@ -124,6 +136,13 @@ test('live API health and unauthenticated bootstrap enforce database connectivit
   for (const usr of boot.data.db.users) {
     assert.equal('email' in usr, false);
     assert.equal('mobile_number' in usr, false);
+  }
+  assert.ok(boot.data.db.organizations.length > 0);
+  for (const org of boot.data.db.organizations) {
+    assert.equal(org.primary_role, 'SELLER');
+    assert.equal('pan' in org, false);
+    assert.equal('address' in org, false);
+    assert.equal('street_address' in org, false);
   }
 });
 
@@ -238,4 +257,32 @@ test('live Auth, RBAC, AI endpoints, and cross-session Postgres persistence work
   const logoutRes = await callApi(handleApi, 'POST', '/auth/logout', {});
   assert.equal(logoutRes.status, 200);
   assert.ok(logoutRes.headers.getSetCookie().some((c) => c.includes('Max-Age=0')));
+
+  // Recovery reset validation
+  const badResetNoToken = await callApi(handleApi, 'POST', '/auth/reset-password', {
+    new_password: 'NewPassword123!',
+  });
+  assert.equal(badResetNoToken.status, 400);
+
+  const badResetShort = await callApi(handleApi, 'POST', '/auth/reset-password', {
+    access_token: 'dummy.jwt.token',
+    new_password: 'short',
+  });
+  assert.equal(badResetShort.status, 400);
+
+  // Unauthenticated / wrong current password check
+  const unauthPw = await callApi(handleApi, 'PATCH', '/auth/password', {
+    current_password: 'WrongPassword1!',
+    new_password: 'NewPassword123!',
+  });
+  assert.equal(unauthPw.status, 401);
+
+  const wrongCurrPw = await callApi(
+    handleApi,
+    'PATCH',
+    '/auth/password',
+    { current_password: 'WrongCurrentPassword!', new_password: 'NewPassword123!' },
+    buyerLogin.cookie,
+  );
+  assert.equal(wrongCurrPw.status, 401);
 });

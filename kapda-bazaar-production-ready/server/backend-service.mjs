@@ -51,8 +51,26 @@ function scopeDatasetForActor(raw, actor) {
     .map((p) => sanitizeProductForActor(p, actorRole, actorOrg, invByProduct));
 
   if (!actor) {
+    const publicOrgs = orgs
+      .filter((o) => o && o.primary_role === 'SELLER')
+      .map((o) => ({
+        id: o.id,
+        org_name: o.org_name,
+        org_type: o.org_type,
+        primary_role: o.primary_role,
+        gstin: o.gstin,
+        city: o.city,
+        state: o.state,
+        country: o.country,
+        website: o.website,
+        verification_status: o.verification_status,
+        rating: o.rating,
+        on_time_delivery_pct: o.on_time_delivery_pct,
+        quality_pass_pct: o.quality_pass_pct,
+        avg_response_hours: o.avg_response_hours,
+      }));
     return {
-      organizations: orgs,
+      organizations: publicOrgs,
       users: buildPublicProfileList(raw.users || [], orgsById),
       business_verification: [],
       manufacturing_capabilities: raw.manufacturing_capabilities || [],
@@ -73,8 +91,8 @@ function scopeDatasetForActor(raw, actor) {
       messages: [],
       notifications: [],
       audit_logs: [],
-      sourcing_list: ['prod-01', 'prod-03', 'prod-05', 'prod-06'],
-      compare_materials_list: ['prod-01', 'prod-02', 'prod-05', 'prod-06'],
+      sourcing_list: [],
+      compare_materials_list: [],
       contact_inquiries: [],
     };
   }
@@ -175,8 +193,30 @@ function scopeDatasetForActor(raw, actor) {
 
   const prefs = raw.user_preferences?.find((p) => p.user_id === actor.id);
 
+  const visibleOrgIds = new Set([actorOrg]);
+  orgs.forEach((o) => {
+    if (o && (o.primary_role === 'SELLER' || o.primary_role === 'LOGISTICS' || o.primary_role === 'INSPECTOR')) {
+      visibleOrgIds.add(o.id);
+    }
+  });
+  for (const r of rfqs) visibleOrgIds.add(r.buyer_org_id);
+  for (const o of orders) {
+    visibleOrgIds.add(o.buyer_org_id);
+    visibleOrgIds.add(o.seller_org_id);
+  }
+  for (const s of shipments) {
+    visibleOrgIds.add(s.buyer_org_id);
+    visibleOrgIds.add(s.seller_org_id);
+    visibleOrgIds.add(s.logistics_org_id);
+  }
+  for (const m of messages) {
+    visibleOrgIds.add(m.sender_org_id);
+    visibleOrgIds.add(m.recipient_org_id);
+  }
+  const scopedOrgs = actorRole === 'ADMIN' ? orgs : orgs.filter((o) => visibleOrgIds.has(o.id));
+
   return {
-    organizations: orgs,
+    organizations: scopedOrgs,
     users,
     business_verification,
     manufacturing_capabilities: raw.manufacturing_capabilities || [],
@@ -195,9 +235,8 @@ function scopeDatasetForActor(raw, actor) {
     messages,
     notifications,
     audit_logs,
-    sourcing_list: prefs?.sourcing_list || ['prod-01', 'prod-03', 'prod-05', 'prod-06'],
-    compare_materials_list:
-      prefs?.compare_materials_list || ['prod-01', 'prod-02', 'prod-05', 'prod-06'],
+    sourcing_list: prefs?.sourcing_list || [],
+    compare_materials_list: prefs?.compare_materials_list || [],
     contact_inquiries: actorRole === 'ADMIN' ? raw.contact_inquiries || [] : [],
   };
 }
@@ -365,6 +404,17 @@ export function createSupabaseAuthAdapter(publicClient, adminClient) {
           refresh_token: verify.data.session.refresh_token,
         });
       }
+      const { error } = await scoped.auth.updateUser({ password: newPassword });
+      if (error) return { ok: false, status: 400, error: error.message };
+      return { ok: true };
+    },
+    async completeRecoveryReset(accessToken, refreshToken, newPassword) {
+      const scoped = createPublicSupabaseClient();
+      const { error: sessErr } = await scoped.auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken || accessToken,
+      });
+      if (sessErr) return { ok: false, status: 401, error: 'Recovery link expired or invalid.' };
       const { error } = await scoped.auth.updateUser({ password: newPassword });
       if (error) return { ok: false, status: 400, error: error.message };
       return { ok: true };
@@ -766,10 +816,12 @@ export function createKapdaService({ repo, auth, useEdgeFallback = false } = {})
       }
 
       const docs = [
-        ['GST_CERTIFICATE', body?.gst_doc_name || 'GSTIN_Registration_Dossier.pdf'],
-        ['INCORPORATION', body?.incorp_doc_name || 'Certificate_of_Incorporation.pdf'],
-        ['QUALITY_CERT', body?.cert_doc_name || 'ISO_9001_OEKO_TEX_Scope.pdf'],
+        ['GST_CERTIFICATE', body?.gst_doc_name || 'GST_Certificate.pdf'],
+        ['INCORPORATION', body?.incorp_doc_name || 'Incorporation_License.pdf'],
       ];
+      if (body?.cert_doc_name && String(body.cert_doc_name).trim()) {
+        docs.push(['QUALITY_CERT', String(body.cert_doc_name).trim()]);
+      }
       for (const [cat, docTitle] of docs) {
         if (!docTitle) continue;
         await activeRepo.insertRow('business_documents', {
@@ -799,13 +851,32 @@ export function createKapdaService({ repo, auth, useEdgeFallback = false } = {})
       if (!validateEmail(email)) {
         return { status: 400, body: { ok: false, error: 'Please enter a valid business email address.' } };
       }
-      await activeAuth.sendPasswordReset(email, origin ? `${origin}/?reset=1` : undefined);
+      await activeAuth.sendPasswordReset(email, origin ? `${origin}/#reset-password` : undefined);
       return {
         status: 200,
         body: {
           ok: true,
           message: 'If this enterprise email is registered, a secure password recovery link has been emailed.',
         },
+      };
+    },
+
+    async resetPasswordWithToken(body) {
+      const accessToken = String(body?.access_token || '').trim();
+      const refreshToken = String(body?.refresh_token || '').trim();
+      const newPassword = String(body?.new_password || '');
+      if (!accessToken || newPassword.length < 8) {
+        return {
+          status: 400,
+          body: { ok: false, error: 'Valid recovery token and password (min 8 characters) are required.' },
+        };
+      }
+      const res = await activeAuth.completeRecoveryReset(accessToken, refreshToken, newPassword);
+      return {
+        status: res.ok ? 200 : res.status || 400,
+        body: res.ok
+          ? { ok: true, message: 'Password updated successfully. You can now sign in with your new password.' }
+          : { ok: false, error: res.error },
       };
     },
 
@@ -1441,12 +1512,17 @@ export async function executeAuthenticatedMutation({
       return { status: 403, body: { ok: false, error: 'Only Sellers or Admins can publish mill lots.' } };
     }
     const moq = Math.max(1, Number(body.moq_qty || 1500));
+    const unit = String(body.moq_unit || 'Meters').trim() || 'Meters';
+    const availQty =
+      body.available_stock_qty !== undefined && body.available_stock_qty !== ''
+        ? Math.max(0, Number(body.available_stock_qty))
+        : moq * 6;
     const pid = uid('prod');
     const pcode = `KB-LOT-${Math.floor(900 + Math.random() * 8900)}`;
     const product = await repo.insertRow('products', {
       id: pid,
       product_code: pcode,
-      image_id: 'knitted-jersey-001',
+      image_id: String(body.image_id || 'knitted-jersey-001'),
       seller_org_id: orgId,
       seller_id: actor.id,
       supplier_name: actor.company_name || 'Verified Textile Mill',
@@ -1455,18 +1531,20 @@ export async function executeAuthenticatedMutation({
       parent_group: String(body.parent_group || 'Fabric'),
       subcategory: String(body.subcategory || 'Poplin / Shirting Fabric'),
       composition: String(body.composition || '100% Cotton'),
-      gsm: body.gsm ? Number(body.gsm) : 130,
+      gsm: body.gsm ? Number(body.gsm) : null,
+      yarn_count: body.yarn_count ? String(body.yarn_count) : null,
       finish: String(body.finish || 'Mill Standard Finish'),
+      colour: body.colour ? String(body.colour) : null,
       price_per_unit: Math.max(1, Number(body.price_per_unit || 190)),
       moq_qty: moq,
-      moq_unit: String(body.moq_unit || 'Meters'),
-      manufacturing_location: String(actor.city ? `${actor.city}, ${actor.state || 'India'}` : 'Surat, Gujarat'),
-      lead_time_days: Number(body.lead_time_days || 10),
-      certifications: ['ISO 9001:2015', 'OEKO-TEX Standard 100'],
-      applications: ['Fabric', String(body.subcategory || 'Mill Lot'), 'Export & Commercial Production'],
-      description: `${String(body.product_name || 'Custom Mill Lot')} manufactured under 4-Point inspection tolerances.`,
+      moq_unit: unit,
+      manufacturing_location: String(body.manufacturing_location || (actor.city ? `${actor.city}, ${actor.state || 'India'}` : 'Surat, Gujarat')),
+      lead_time_days: Math.max(1, Number(body.lead_time_days || 10)),
+      certifications: Array.isArray(body.certifications) && body.certifications.length ? body.certifications : (actor.certifications || ['ISO 9001:2015']),
+      applications: [String(body.parent_group || 'Fabric'), String(body.subcategory || 'Mill Lot'), 'Commercial & Export Production'],
+      description: String(body.description || `${String(body.product_name || 'Custom Mill Lot')} manufactured under 4-Point inspection tolerances.`),
       quality_score: Number(actor.quality_score || 4.8),
-      stock_status: 'IN_STOCK',
+      stock_status: availQty > 0 ? 'IN_STOCK' : 'PRODUCTION_ORDER',
       moderation_status: 'PUBLISHED',
       listing_status: 'ACTIVE',
       is_demo: false,
@@ -1475,12 +1553,12 @@ export async function executeAuthenticatedMutation({
       id: uid('inv'),
       product_id: pid,
       seller_org_id: orgId,
-      available_stock_qty: moq * 6,
+      available_stock_qty: availQty,
       reserved_stock_qty: 0,
-      monthly_production_capacity: moq * 12,
-      unit: product.moq_unit,
-      warehouse_location: `${actor.city || 'Surat'} Bay #1`,
-      batch_age_days: 5,
+      monthly_production_capacity: Math.max(moq * 4, availQty * 2),
+      unit,
+      warehouse_location: String(body.warehouse_location || `${actor.city || 'Mill'} Warehouse`),
+      batch_age_days: 1,
     });
     return { status: 201, body: { ok: true, product: { ...product, available_qty: inv.available_stock_qty }, inventory: inv } };
   }
@@ -1784,9 +1862,12 @@ export async function executeAuthenticatedMutation({
   }
 
   if (method === 'PATCH' && path === '/profile') {
-    const userPatch = { updated_at: new Date().toISOString() };
-    const orgPatch = { updated_at: new Date().toISOString() };
+    const nowIso = new Date().toISOString();
+    const userPatch = { updated_at: nowIso };
+    const orgPatch = { updated_at: nowIso };
+    const mfgPatch = {};
     if (body.full_name) userPatch.full_name = String(body.full_name).trim();
+    if (body.mobile_number !== undefined) userPatch.mobile_number = String(body.mobile_number).trim() || null;
     if (body.company_name) {
       userPatch.company_name = String(body.company_name).trim();
       orgPatch.org_name = userPatch.company_name;
@@ -1795,16 +1876,37 @@ export async function executeAuthenticatedMutation({
       userPatch.gst_number = String(body.gst_number).trim().toUpperCase();
       orgPatch.gstin = userPatch.gst_number;
     }
+    if (body.pan) orgPatch.pan = String(body.pan).trim().toUpperCase();
+    if (body.city) {
+      userPatch.city = String(body.city).trim();
+      orgPatch.city = userPatch.city;
+    }
+    if (body.state) {
+      userPatch.state = String(body.state).trim();
+      orgPatch.state = userPatch.state;
+    }
+    if (body.website !== undefined) orgPatch.website = String(body.website).trim() || null;
+    if (body.monthly_capacity !== undefined) {
+      userPatch.monthly_capacity = String(body.monthly_capacity).trim() || null;
+      mfgPatch.monthly_capacity_summary = userPatch.monthly_capacity;
+    }
+    if (body.machinery_summary !== undefined) {
+      userPatch.machinery_summary = String(body.machinery_summary).trim() || null;
+      mfgPatch.machinery_details = userPatch.machinery_summary;
+    }
     const updatedUser = await repo.updateRow('users', actor.id, userPatch);
     await repo.updateRow('organizations', orgId, orgPatch);
-    if (body.doc_title) {
+    if (role === 'SELLER' && Object.keys(mfgPatch).length > 0) {
+      await repo.updateManyByField('manufacturing_capabilities', 'seller_org_id', orgId, mfgPatch);
+    }
+    if (body.doc_title && String(body.doc_title).trim()) {
       await repo.insertRow('business_documents', {
         id: uid('doc'),
         organization_id: orgId,
         uploaded_by_user_id: actor.id,
         doc_category: 'COMPLIANCE_DOC',
-        doc_title: String(body.doc_title),
-        file_name: String(body.doc_title),
+        doc_title: String(body.doc_title).trim(),
+        file_name: String(body.doc_title).trim(),
         visibility_scope: 'ORG_AND_ADMIN',
         linked_entity_id: orgId,
       });

@@ -220,11 +220,14 @@ Deno.serve(async (req: Request) => {
           });
         }
 
-        const docPairs = [
-          ["GST_CERTIFICATE", "GST Registration Certificate", String(body?.gst_doc_name || "GSTIN_Registration_Dossier.pdf")],
-          ["INCORPORATION", "Certificate of Incorporation / Mill License", String(body?.incorp_doc_name || "Certificate_of_Incorporation.pdf")],
-          ["QUALITY_CERT", "Quality & Compliance Scope Certificate", String(body?.cert_doc_name || "ISO_9001_OEKO_TEX_Scope.pdf")],
+        const docPairs: [string, string, string][] = [
+          ["GST_CERTIFICATE", "GST Registration Certificate", String(body?.gst_doc_name || "GST_Certificate.pdf").trim()],
+          ["INCORPORATION", "Certificate of Incorporation / Mill License", String(body?.incorp_doc_name || "Incorporation_License.pdf").trim()],
         ];
+        const certDoc = String(body?.cert_doc_name || "").trim();
+        if (certDoc) {
+          docPairs.push(["QUALITY_CERT", "Quality & Compliance Scope Certificate", certDoc]);
+        }
         await admin.from("business_documents").insert(
           docPairs.map(([cat, title, fname], i) => ({
             id: `doc-${suffix}-${i + 1}`,

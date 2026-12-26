@@ -94,6 +94,8 @@ export function createApiRouter(service = createKapdaService({ useEdgeFallback: 
         return jsonResponse(200, { ok: true }, clearSessionCookieHeaders(isHttps));
       } else if (method === 'POST' && path === '/auth/forgot-password') {
         result = await service.forgotPassword(body, url.origin);
+      } else if (method === 'POST' && path === '/auth/reset-password') {
+        result = await service.resetPasswordWithToken(body);
       } else if (method === 'PATCH' && path === '/auth/password') {
         result = await service.changePassword(accessToken, refreshToken, body);
       } else if (method === 'GET' && path === '/products') {
