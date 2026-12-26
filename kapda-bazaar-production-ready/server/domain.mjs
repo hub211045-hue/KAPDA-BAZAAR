@@ -2,6 +2,8 @@
  * Kapda Bazaar Shared Domain Rules, RBAC, Inventory Privacy & AI Scoring
  */
 
+import crypto from 'node:crypto';
+
 export const ALLOWED_PUBLIC_ROLES = ['BUYER', 'SELLER'];
 export const ALL_ROLES = ['BUYER', 'SELLER', 'ADMIN', 'LOGISTICS', 'INSPECTOR'];
 export const PRODUCTION_STAGES = [
@@ -10,6 +12,103 @@ export const PRODUCTION_STAGES = [
   'Dispatched',
   'In Transit',
 ];
+
+/**
+ * Generates an irreversible platform trade alias so Buyer and Seller cannot
+ * look up each other's legal company name, GSTIN, or website to bypass escrow.
+ */
+export function tradeHandleForOrg(orgId = '', primaryRole = 'SELLER', city = '') {
+  const role = String(primaryRole || 'SELLER').toUpperCase();
+  const idStr = String(orgId || '').trim();
+  const hub = String(city || '').split(',')[0].trim();
+  let tag = '0000';
+  if (/^org-(seller|buyer|logistics|insp)-(\d+)$/i.test(idStr)) {
+    const m = idStr.match(/^org-(?:seller|buyer|logistics|insp)-(\d+)$/i);
+    tag = m ? m[1].padStart(2, '0') : '01';
+  } else if (idStr) {
+    tag = crypto.createHash('sha256').update(idStr).digest('hex').slice(0, 4).toUpperCase();
+  }
+  const roleLabel =
+    role === 'BUYER'
+      ? `Verified Buyer #KB-B${tag}`
+      : role === 'LOGISTICS'
+        ? `Freight Partner #KB-L${tag}`
+        : role === 'INSPECTOR'
+          ? `QA Lab #KB-Q${tag}`
+          : `Verified Mill #KB-M${tag}`;
+  return hub ? `${roleLabel} (${hub})` : roleLabel;
+}
+
+/**
+ * Detects attempts to share direct contact info (phone, email, URLs, WhatsApp, GSTIN/PAN)
+ * inside trade notes, RFQs, quotes, or chat messages to prevent off-platform bypass.
+ */
+export function containsOffPlatformContact(text = '') {
+  const src = String(text || '').trim();
+  if (!src) return { blocked: false, reason: null };
+
+  if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(src)) {
+    return { blocked: true, reason: 'Email addresses cannot be shared in buyer-seller communications.' };
+  }
+  if (/(?:https?:\/\/|www\.|wa\.me\/|t\.me\/|instagram\.com|linkedin\.com|[a-z0-9-]{2,}\.(?:com|in|co\.in|org|net|io|biz|shop|site)(?:\/|\b))/i.test(src)) {
+    return { blocked: true, reason: 'Website links and social URLs are blocked by Kapda Bazaar Escrow Policy.' };
+  }
+  if (/\b(?:whatsapp|watsapp|whatsap|telegram|wechat|call\s*me|call\s*on|ring\s*me|phone\s*no|mobile\s*no|contact\s*no|direct\s*deal|outside\s*platform|gpay|phonepe|paytm|upi\s*id|insta(?:gram)?\s*id)\b/i.test(src)) {
+    return { blocked: true, reason: 'Off-platform messaging or direct-contact solicitation is blocked.' };
+  }
+  if (/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i.test(src) || /\b[A-Z]{5}[0-9]{4}[A-Z]\b/i.test(src)) {
+    return { blocked: true, reason: 'Sharing GSTIN or PAN identifiers inside trade messages is disabled to protect escrow privacy.' };
+  }
+  // Detect phone numbers (Indian 10-digit starting 6-9, +91/+1 prefixed, or spaced/hyphenated 10-digit numbers)
+  const phoneCandidates = src.match(/(?:\+?\d[\d\s\-().]{7,16}\d)/g) || [];
+  for (const cand of phoneCandidates) {
+    if (/^(?:ORD|RFQ|QT|SMP|SHP|BATCH|LOT|QC|KB)-/i.test(cand.trim())) continue;
+    const digits = cand.replace(/\D/g, '');
+    if (digits.length >= 10 && digits.length <= 13) {
+      if (digits.length === 10 && /^[6-9]/.test(digits)) {
+        return { blocked: true, reason: 'Phone and mobile numbers are blocked to protect Kapda Bazaar Trade Escrow.' };
+      }
+      if (digits.length > 10 || /^\s*(?:\+|00)/.test(cand)) {
+        return { blocked: true, reason: 'Phone numbers with country codes are blocked to protect Kapda Bazaar Trade Escrow.' };
+      }
+    }
+  }
+  return { blocked: false, reason: null };
+}
+
+export function redactOffPlatformContact(text = '') {
+  let out = String(text || '');
+  out = out.replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '[REDACTED-EMAIL]');
+  out = out.replace(/(?:https?:\/\/|www\.)\S+/gi, '[REDACTED-URL]');
+  out = out.replace(/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[REDACTED-GSTIN]');
+  out = out.replace(/(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, '[REDACTED-PHONE]');
+  return out;
+}
+
+export function computeTieredUnitPrice(basePrice, moqQty = 1, orderQty = 1) {
+  const base = Math.max(1, Number(basePrice) || 1);
+  const moq = Math.max(1, Number(moqQty) || 1);
+  const qty = Math.max(1, Number(orderQty) || 1);
+  if (qty >= moq * 10) {
+    return { unitPrice: +(base * 0.92).toFixed(2), tierLabel: 'Contract Tier (-8%)', discountPct: 8 };
+  }
+  if (qty >= moq * 3) {
+    return { unitPrice: +(base * 0.96).toFixed(2), tierLabel: 'Volume Tier (-4%)', discountPct: 4 };
+  }
+  return { unitPrice: +base.toFixed(2), tierLabel: 'Standard Lot Rate', discountPct: 0 };
+}
+
+export function getHsnCodeForCategory(parentGroup = '', subcategory = '') {
+  const hay = `${parentGroup} ${subcategory}`.toLowerCase();
+  if (hay.includes('cotton') && hay.includes('yarn')) return '5205';
+  if (hay.includes('polyester') || hay.includes('filament') || hay.includes('viscose')) return '5402';
+  if (hay.includes('raw') || hay.includes('fibre')) return '5201';
+  if (hay.includes('denim')) return '5209';
+  if (hay.includes('knit') || hay.includes('jersey') || hay.includes('terry') || hay.includes('rib')) return '6006';
+  if (hay.includes('linen')) return '5309';
+  if (hay.includes('garment')) return '6109';
+  return '5208';
+}
 
 export function sanitizeUserForClient(u) {
   if (!u || typeof u !== 'object') return null;
@@ -46,19 +145,47 @@ export function sanitizeUserForClient(u) {
   };
 }
 
-export function sanitizePublicSupplierProfile(u, org) {
-  const fullName = u.full_name || 'Mill Representative';
+export function sanitizePublicSupplierProfile(u, org, { revealIdentity = false } = {}) {
+  const city = org?.city || u.city || 'Surat';
+  const state = org?.state || u.state || 'Gujarat';
+  if (revealIdentity) {
+    const fullName = u.full_name || 'Mill Representative';
+    return {
+      id: u.id,
+      role: u.role,
+      organization_id: u.organization_id,
+      full_name: fullName,
+      name: fullName,
+      sub_role: u.sub_role || org?.org_type || 'Textile Manufacturing Unit',
+      company_name: u.company_name || org?.org_name || 'Verified Textile Mill',
+      gst_number: org?.gstin || u.gst_number || '',
+      gst_verified: Boolean(org?.gstin || u.gst_number),
+      city,
+      state,
+      verification_status: org?.verification_status || u.verification_status || 'Verified',
+      quality_score: Number(org?.rating ?? u.quality_score ?? 4.8),
+      on_time_delivery_pct: Number(org?.on_time_delivery_pct ?? u.on_time_delivery_pct ?? 94),
+      machinery_summary: u.machinery_summary || null,
+      monthly_capacity: u.monthly_capacity || null,
+      certifications: Array.isArray(u.certifications)
+        ? u.certifications
+        : ['ISO 9001:2015', 'OEKO-TEX Standard 100'],
+    };
+  }
+  const maskedHandle = tradeHandleForOrg(u.organization_id || org?.id, org?.primary_role || u.role || 'SELLER', city);
   return {
     id: u.id,
     role: u.role,
     organization_id: u.organization_id,
-    full_name: fullName,
-    name: fullName,
+    full_name: 'Kapda Bazaar Verified Desk',
+    name: maskedHandle,
     sub_role: u.sub_role || org?.org_type || 'Textile Manufacturing Unit',
-    company_name: u.company_name || org?.org_name || 'Verified Textile Mill',
-    gst_number: org?.gstin || u.gst_number || '',
-    city: org?.city || u.city || 'Surat',
-    state: org?.state || u.state || 'Gujarat',
+    company_name: maskedHandle,
+    trade_handle: maskedHandle,
+    gst_verified: Boolean(org?.gstin || u.gst_number),
+    identity_masked: true,
+    city,
+    state,
     verification_status: org?.verification_status || u.verification_status || 'Verified',
     quality_score: Number(org?.rating ?? u.quality_score ?? 4.8),
     on_time_delivery_pct: Number(org?.on_time_delivery_pct ?? u.on_time_delivery_pct ?? 94),
@@ -74,9 +201,8 @@ export function sanitizeProductForActor(product, actorRole, actorOrgId, inventor
   if (!product) return null;
   const copy = { ...product };
   const inv = inventoryByProductId?.get(copy.id) || null;
-  const canSeeInventory =
-    actorRole === 'ADMIN' ||
-    (actorRole === 'SELLER' && actorOrgId && copy.seller_org_id === actorOrgId);
+  const isOwner = Boolean(actorRole === 'SELLER' && actorOrgId && copy.seller_org_id === actorOrgId);
+  const canSeeInventory = actorRole === 'ADMIN' || isOwner;
 
   if (canSeeInventory && inv) {
     copy.available_qty = Number(inv.available_stock_qty ?? 0);
@@ -88,6 +214,10 @@ export function sanitizeProductForActor(product, actorRole, actorOrgId, inventor
     delete copy.reserved_qty;
     delete copy.reserved_stock_qty;
     delete copy.monthly_production_capacity;
+  }
+
+  if (actorRole !== 'ADMIN' && !isOwner) {
+    copy.supplier_name = tradeHandleForOrg(copy.seller_org_id, 'SELLER', copy.manufacturing_location || '');
   }
 
   copy.stock_status =
@@ -110,19 +240,33 @@ export function validatePan(pan) {
   return typeof pan === 'string' && /^[A-Z]{5}[0-9]{4}[A-Z]$/i.test(pan.trim());
 }
 
-export function calculateLandedCost(unitPrice, quantity, shippingCost = 4500, gstPct = 5) {
+export function calculateLandedCost(unitPrice, quantity, shippingCost = 4500, gstPct = 5, opts = {}) {
   const qty = Math.max(1, Number(quantity) || 1);
   const price = Math.max(0, Number(unitPrice) || 0);
   const freight = Math.max(0, Number(shippingCost) || 0);
   const gstRate = Math.max(0, Number(gstPct) || 5);
+  const sampleCreditInr = Math.max(0, Number(opts?.sampleCreditInr || 0));
   const materialCost = Math.round(price * qty);
   const gstAmount = Math.round((materialCost * gstRate) / 100);
-  const grandTotal = Math.round(materialCost + gstAmount + freight);
+  const sameState =
+    opts?.buyerState &&
+    opts?.sellerState &&
+    String(opts.buyerState).trim().toLowerCase() === String(opts.sellerState).trim().toLowerCase();
+  const gstMode = sameState ? 'CGST_SGST_5' : 'IGST_5';
+  const cgstInr = sameState ? Math.round((gstAmount / 2) * 100) / 100 : 0;
+  const sgstInr = sameState ? Math.round((gstAmount - cgstInr) * 100) / 100 : 0;
+  const igstInr = sameState ? 0 : gstAmount;
+  const grandTotal = Math.max(0, Math.round(materialCost + gstAmount + freight - sampleCreditInr));
   return {
     materialCost,
     freight,
     gstPct: gstRate,
     gstAmount,
+    gstMode,
+    cgstInr,
+    sgstInr,
+    igstInr,
+    sampleCreditAppliedInr: sampleCreditInr,
     grandTotal,
     effectivePerUnit: Math.round((grandTotal / qty) * 100) / 100,
   };
@@ -229,7 +373,7 @@ export function evaluateSupplierMatching(reqSpec = {}, products = [], organizati
       product_code: prod.product_code,
       product_name: prod.product_name,
       seller_org_id: prod.seller_org_id,
-      supplier_name: org.org_name || prod.supplier_name || 'Verified Mill',
+      supplier_name: tradeHandleForOrg(prod.seller_org_id, 'SELLER', org.city || prod.manufacturing_location || ''),
       price_per_unit: price,
       moq_qty: Number(prod.moq_qty || 1),
       moq_unit: prod.moq_unit,

@@ -87,6 +87,13 @@
     .scrollbar-thin::-webkit-scrollbar-track { background: #EFECE6; }
     .scrollbar-thin::-webkit-scrollbar-thumb { background: #C8C2B6; border-radius: 3px; }
     .fade-in { animation: fadeIn 0.16s cubic-bezier(0.16, 1, 0.3, 1); }
+    @media print {
+      header, footer, #toast-root { display: none !important; }
+      body { background: #ffffff !important; }
+      #modal-root { position: static !important; background: #ffffff !important; padding: 0 !important; }
+      #modal-panel { box-shadow: none !important; border: none !important; max-height: none !important; overflow: visible !important; }
+      .no-print { display: none !important; }
+    }
     @keyframes fadeIn {
       from { opacity: 0; transform: translateY(3px); }
       to { opacity: 1; transform: translateY(0); }
@@ -186,6 +193,10 @@
           <span class="whitespace-nowrap">AI Sourcing</span>
         </button>
         <button type="button" data-action="nav-page" data-page="compare-materials" class="kb-nav-link px-2.5 py-1.5 rounded-md hover:text-[#14181F] hover:bg-[#EDE9E0]/70 transition whitespace-nowrap">Compare Materials</button>
+        <button type="button" data-action="open-track-order-modal" class="kb-nav-link px-2.5 py-1.5 rounded-md hover:text-[#14181F] hover:bg-[#EDE9E0]/70 transition inline-flex items-center gap-1 whitespace-nowrap">
+          <span class="text-[#7A5C38]">●</span>
+          <span>Track Order</span>
+        </button>
       </nav>
 
       <!-- Right: Session-Aware Auth / Profile Area -->
@@ -209,6 +220,7 @@
         <button type="button" data-action="nav-page" data-page="suppliers" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Supplier Directory</button>
         <button type="button" data-action="nav-page" data-page="ai-sourcing" class="text-left px-3.5 py-2.5 rounded-lg bg-[#EFECE4] text-[#18222F] font-semibold border border-[#D8D1C2] whitespace-nowrap">AI Sourcing</button>
         <button type="button" data-action="nav-page" data-page="compare-materials" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Compare Materials</button>
+        <button type="button" data-action="open-track-order-modal" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] font-semibold text-[#7A5C38] whitespace-nowrap">📍 Track Order</button>
       </div>
       <div id="mobile-nav-auth-area" class="pt-3 border-t border-[#E4DFD4]"></div>
     </div>
@@ -535,6 +547,7 @@
         lots: [],
         inspections: [],
         business_documents: [],
+        order_reviews: [],
         messages: [],
         notifications: [],
         audit_logs: [],
@@ -562,6 +575,7 @@
       mobileFiltersOpen: false,
       aiCopilotLoading: false,
       aiEngineStatus: { configured: false, source: 'deterministic_fallback', provider: 'Kapda Bazaar Textile Rules Engine', model: 'textile-domain-v2' },
+      paymentConfig: { payment_model: '100% Advance Escrow', razorpay_enabled: false, razorpay_key_id: null },
       buyerTab: 'overview',
       sellerTab: 'overview',
       adminTab: 'overview',
@@ -688,7 +702,7 @@
       const arrayKeys = [
         'organizations', 'users', 'business_verification', 'manufacturing_capabilities',
         'product_categories', 'products', 'inventory', 'rfqs', 'quotations', 'samples',
-        'orders', 'shipments', 'batches', 'lots', 'inspections', 'business_documents',
+        'orders', 'shipments', 'batches', 'lots', 'inspections', 'business_documents', 'order_reviews',
         'messages', 'notifications', 'audit_logs', 'sourcing_list', 'compare_materials_list',
         'contact_inquiries'
       ];
@@ -1008,11 +1022,27 @@
       }
     }
 
+    async function fetchPaymentConfig() {
+      try {
+        const res = await apiRequest('/payments/config', { method: 'GET', silent: true, skipAuthReset: true });
+        if (res.ok && res.data) {
+          STATE.paymentConfig = {
+            payment_model: res.data.payment_model || '100% Advance Escrow',
+            razorpay_enabled: Boolean(res.data.razorpay_enabled),
+            razorpay_key_id: res.data.razorpay_key_id || null,
+          };
+        }
+      } catch {
+        // default UTR escrow mode
+      }
+    }
+
     async function bootstrapFromServer({ preservePage = true } = {}) {
       parseRecoveryHash();
       const [res] = await Promise.all([
         apiRequest('/bootstrap', { method: 'GET', silent: true, skipAuthReset: true }),
         fetchAiStatus(),
+        fetchPaymentConfig(),
       ]);
       SERVER_BOOTSTRAPPED = true;
       if (res.ok && res.data && res.data.db) {
@@ -2488,10 +2518,11 @@
         const ord = (DB.orders || []).find(o => o && o.id === i.order_id);
         return ord && ord.seller_org_id === orgId;
       });
+      const sellerReviews = (DB.order_reviews || []).filter(r => r && r.seller_org_id === orgId);
       const completedOrders = sellerOrders.filter(o => o.order_stage === 'Completed' || o.order_stage === 'Delivered').length;
       const approvedSamples = sellerSamples.filter(s => s.status === 'Buyer Approved').length;
       const passedQa = sellerInspections.filter(i => i.status === 'APPROVED').length;
-      const hasVerifiedData = org.verification_status === 'Verified' || sellerOrders.length > 0 || sellerInspections.length > 0;
+      const hasVerifiedData = sellerReviews.length > 0 || org.verification_status === 'Verified' || sellerOrders.length > 0 || sellerInspections.length > 0;
 
       if (!hasVerifiedData) {
         return {
@@ -2510,17 +2541,33 @@
         };
       }
 
-      const rating = Number(org.rating || 4.8);
+      const rating = sellerReviews.length > 0
+        ? Math.round((sellerReviews.reduce((a, b) => a + Number(b.rating || 5), 0) / sellerReviews.length) * 10) / 10
+        : Number(org.rating || 4.8);
       const onTime = Number(org.on_time_delivery_pct || 95);
       const qaPass = Number(org.quality_pass_pct || 96);
       const respHrs = Number(org.avg_response_hours || 2.5);
+      const mappedBuyerReviews = sellerReviews.map(rv => ({
+        buyer: rv.reviewer_handle || 'Verified Platform Buyer',
+        orderRef: 'Verified Purchase',
+        rating: `★ ${Number(rv.rating || 5).toFixed(1)}`,
+        date: String(rv.created_at || '').slice(0, 10) || 'Verified',
+        comment: rv.comment,
+      }));
+      const mappedQaRecords = sellerInspections.map(ins => ({
+        buyer: 'ISO 17025 QA Inspection Record',
+        orderRef: ins.report_number || ins.inspection_number || ins.order_id,
+        rating: ins.status === 'APPROVED' ? 'APPROVED' : ins.status,
+        date: ins.inspected_at || 'Recorded',
+        comment: ins.defect_records || `Measured GSM: ${ins.gsm_measured || 'N/A'}, 4-Point score: ${ins.defect_points_per_100sqyd || 'N/A'} pts/100 sq.yd.`
+      }));
       return {
         hasVerifiedReviews: true,
         orgId,
         supplierName: cleanName,
         verificationStatus: org.verification_status || 'Verified',
         rating,
-        reviewCount: sellerOrders.length + sellerSamples.length + sellerInspections.length,
+        reviewCount: sellerReviews.length || (sellerOrders.length + sellerSamples.length + sellerInspections.length),
         onTimePct: onTime,
         qaPassPct: qaPass,
         respHrs,
@@ -2534,24 +2581,18 @@
           specAccuracy: `${qaPass}% QA Pass Rate`
         },
         positiveThemes: [
-          `Verified ${org.org_type || 'textile manufacturing unit'} in ${org.city || 'India'} (${org.gstin ? 'GSTIN validated' : 'KYC reviewed'})`,
+          `Verified ${org.org_type || 'textile manufacturing unit'} in ${org.city || 'India'} (GST & KYC verified by Escrow Desk)`,
           sellerInspections.length > 0
             ? `${passedQa}/${sellerInspections.length} lot inspection(s) passed ASTM 4-Point verification`
             : `Platform SLA benchmark: ${qaPass}% quality pass & ${onTime}% on-time delivery`,
           approvedSamples > 0
             ? `${approvedSamples} sample evaluation(s) approved by buyers; ${completedOrders} fulfilled order(s)`
-            : `Average response SLA within ${respHrs} hours for B2B RFQ inquiries`
+            : `Average response SLA within ${respHrs} hours via Escrow Trade Desk`
         ],
         criticalThemes: [
-          'Minimum order quantities and custom shade dye-lot minimums apply per mill schedule'
+          '100% Advance Escrow & minimum order quantities apply; custom shade lots follow mill batching schedule'
         ],
-        recentReviews: sellerInspections.map(ins => ({
-          buyer: 'ISO 17025 QA Inspection Record',
-          orderRef: ins.report_number || ins.inspection_number || ins.order_id,
-          rating: ins.status === 'APPROVED' ? 'APPROVED' : ins.status,
-          date: ins.inspected_at || 'Recorded',
-          comment: ins.defect_records || `Measured GSM: ${ins.gsm_measured || 'N/A'}, 4-Point score: ${ins.defect_points_per_100sqyd || 'N/A'} pts/100 sq.yd.`
-        }))
+        recentReviews: [...mappedBuyerReviews, ...mappedQaRecords]
       };
     }
 
@@ -3820,12 +3861,15 @@
                       </div>
                       <div class="flex items-center gap-2">
                         <button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(p.seller_org_id)}" data-context-type="PRODUCT" data-context-id="${escapeHtml(p.product_code)}" class="px-3 py-1.5 rounded-lg bg-white border border-[#D5CFC2] hover:bg-[#EFECE4] text-xs font-semibold text-[#18222F] transition">
-                          Message Mill
+                          Escrow Desk Query
                         </button>
-                        <button type="button" data-action="view-supplier-modal" data-supplier-id="${p.seller_id}" class="px-3 py-1.5 rounded-lg bg-white border border-[#D5CFC2] hover:bg-[#EFECE4] text-xs font-semibold text-[#18222F] transition">
-                          Mill Dossier &rarr;
+                        <button type="button" data-action="view-supplier-modal" data-supplier-id="${p.seller_id}" data-org-id="${escapeHtml(p.seller_org_id)}" class="px-3 py-1.5 rounded-lg bg-white border border-[#D5CFC2] hover:bg-[#EFECE4] text-xs font-semibold text-[#18222F] transition">
+                          Mill Capability &rarr;
                         </button>
                       </div>
+                    </div>
+                    <div class="mt-2.5 px-3 py-2 rounded-lg bg-[#EAF2EE] border border-[#C4D9CE] text-[11px] text-[#1F513A] font-medium flex flex-wrap items-center justify-between gap-2">
+                      <span>🛡️ <strong>100% Advance Escrow Protected:</strong> Payment held safely until QA approval &amp; buyer delivery confirmation. Zero off-platform contact policy enforced.</span>
                     </div>
                   </div>
 
@@ -3875,6 +3919,40 @@
                   `).join('')}
                 </div>
               </div>
+
+              <!-- Verified Buyer Reviews & QA Record Section -->
+              ${(() => {
+                const prodReviews = (DB.order_reviews || []).filter(rv => rv && (rv.product_id === p.id || rv.seller_org_id === p.seller_org_id));
+                return `
+                  <div class="mt-7 pt-6 border-t border-[#EAE5DB]">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <div>
+                        <span class="text-[10.5px] font-bold uppercase tracking-wider text-[#7A5C38]">Verified Post-Order Feedback</span>
+                        <h2 class="font-display text-lg font-extrabold text-[#14181F]">Buyer Quality &amp; Delivery Reviews (${prodReviews.length})</h2>
+                      </div>
+                      <span class="px-2.5 py-1 rounded bg-[#EAF2EE] text-[#1F513A] text-[11px] font-semibold">Only Verified Delivered Orders May Review</span>
+                    </div>
+                    ${prodReviews.length === 0 ? `
+                      <div class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] text-xs text-[#68645C]">
+                        No verified post-delivery buyer reviews submitted for this mill yet. Mill maintains a ${p.quality_score || 4.8}/5.0 platform QA benchmark.
+                      </div>
+                    ` : `
+                      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        ${prodReviews.slice(0, 4).map(rv => `
+                          <div class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] space-y-1.5">
+                            <div class="flex items-center justify-between">
+                              <span class="font-bold text-[#18222F]">${escapeHtml(rv.reviewer_handle || 'Verified Buyer')}</span>
+                              <span class="px-2 py-0.5 rounded bg-[#18222F] text-[#E5D3B3] font-bold text-[10.5px]">★ ${Number(rv.rating || 5).toFixed(1)} / 5.0</span>
+                            </div>
+                            <p class="text-[#4A4E54] leading-relaxed">"${escapeHtml(rv.comment)}"</p>
+                            <div class="text-[10.5px] text-[#68645C]">Quality: ${rv.quality_rating}/5 • Delivery: ${rv.delivery_rating}/5 • Spec Accuracy: ${rv.spec_accuracy_rating}/5</div>
+                          </div>
+                        `).join('')}
+                      </div>
+                    `}
+                  </div>
+                `;
+              })()}
             </div>
 
             <!-- Supply-Chain Related Products (Similar Lots + Upstream Yarn/Fibre + Companion Fabrics/Processing) -->
@@ -4500,7 +4578,7 @@
                               <button type="button" data-action="copilot-find-similar" data-product-id="${p.id}" class="py-1 px-2 rounded bg-[#F4F1EA] hover:bg-[#E8E3D8] text-[#2C3238] font-medium truncate">Similar Lots</button>
                               <button type="button" data-action="copilot-find-better" data-product-id="${p.id}" class="py-1 px-2 rounded bg-[#F4F1EA] hover:bg-[#E8E3D8] text-[#2C3238] font-medium truncate">Alternatives</button>
                               <button type="button" data-action="open-sample-modal" data-product-id="${p.id}" class="py-1 px-2 rounded bg-[#F4F1EA] hover:bg-[#E8E3D8] text-[#2C3238] font-medium truncate">Sample</button>
-                              <button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(p.seller_org_id)}" data-context-type="PRODUCT" data-context-id="${escapeHtml(p.product_code)}" class="py-1 px-2 rounded bg-[#F4F1EA] hover:bg-[#E8E3D8] text-[#2C3238] font-medium truncate">Contact Mill</button>
+                              <button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(p.seller_org_id)}" data-context-type="PRODUCT" data-context-id="${escapeHtml(p.product_code)}" class="py-1 px-2 rounded bg-[#F4F1EA] hover:bg-[#E8E3D8] text-[#2C3238] font-medium truncate">Escrow Desk</button>
                             </div>
                           </div>
                         </div>
@@ -5230,7 +5308,7 @@
               </div>
               <div class="flex flex-wrap gap-2">
                 <button type="button" data-action="open-rfq-modal" data-product-id="${escapeHtml((DB.products[0] && DB.products[0].id) || '')}" class="px-4 py-2 rounded-lg kb-btn-primary text-xs font-semibold">+ Create Bulk RFQ</button>
-                ${firstSellerId ? `<button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(firstSellerId)}" data-context-type="GENERAL" data-context-id="TRADE-INQUIRY" class="px-3.5 py-2 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-xs font-semibold text-[#18222F]">Message Supplier</button>` : ''}
+                ${firstSellerId ? `<button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(firstSellerId)}" data-context-type="GENERAL" data-context-id="TRADE-INQUIRY" class="px-3.5 py-2 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-xs font-semibold text-[#18222F]">Escrow Trade Desk</button>` : ''}
                 <button type="button" data-action="nav-page" data-page="explore" class="px-3.5 py-2 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-xs font-semibold text-[#18222F]">Browse Catalogue</button>
               </div>
             </div>
@@ -5486,23 +5564,53 @@
                     const ship = (DB.shipments || []).find(sh => sh && sh.order_id === o.id) || null;
                     const stage = o.order_stage || o.order_status || 'In Transit';
                     return `
+                        ${(() => {
+                          const paySt = o.payment_status || 'ESCROW_HELD';
+                          const shipProgress = ship ? Number(ship.progress_pct ?? (ship.assignment_status === 'DELIVERED' ? 100 : 60)) : (stage === 'Completed' || stage === 'Delivered' ? 100 : (paySt === 'PENDING_ADVANCE' ? 10 : 35));
+                          const alreadyReviewed = (DB.order_reviews || []).some(rv => rv && rv.order_id === o.id);
+                          const payBadgeCls = paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED' ? 'bg-[#EAF2EE] text-[#1F513A] border-[#C4D9CE]' : (paySt === 'UTR_SUBMITTED' ? 'bg-sky-50 text-sky-900 border-sky-200' : 'bg-amber-50 text-amber-900 border-amber-200');
+                          const payLabel = paySt === 'ESCROW_RELEASED' ? 'Escrow Released to Mill' : (paySt === 'ESCROW_HELD' ? '100% Advance Secured in Escrow' : (paySt === 'UTR_SUBMITTED' ? 'Advance UTR Submitted (Verifying)' : '100% Advance Payment Pending'));
+                          return `
                       <div class="rounded-xl border border-[#E2DDD3] p-5 space-y-3.5">
                         <div class="flex flex-wrap items-start justify-between gap-3">
                           <div>
-                            <div class="flex items-center gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
                               <span class="font-mono text-xs font-bold text-[#7A5C38]">${escapeHtml(o.order_number)}</span>
                               <span class="px-2.5 py-0.5 rounded bg-[#EFECE4] text-[#18222F] font-bold text-xs">${escapeHtml(stage)}</span>
+                              <span class="px-2.5 py-0.5 rounded border text-[10.5px] font-bold ${payBadgeCls}">🛡️ ${escapeHtml(payLabel)}</span>
                               ${o.is_disputed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">DISPUTED: ${escapeHtml(o.dispute_reason)}</span>` : ''}
+                              ${ship && ship.is_delayed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">TRANSIT DELAY ALERT</span>` : ''}
                             </div>
                             <h3 class="font-display font-bold text-base text-[#14181F] mt-1">${escapeHtml(o.product_title || o.product_name)}</h3>
-                            <p class="text-xs text-[#68645C]">Supplier: <strong>${escapeHtml(String(o.seller_company || 'Verified Mill').replace(/^\[DEMO\]\s*/i, ''))}</strong> • Qty: <strong>${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</strong> • Contract Value: <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong></p>
+                            <p class="text-xs text-[#68645C]">Mill: <strong>${escapeHtml(String(o.seller_company || 'Verified Mill').replace(/^\[DEMO\]\s*/i, ''))}</strong> • Qty: <strong>${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</strong> • 100% Advance Total: <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong>${o.sample_credit_applied_inr ? ` <span class="text-[#1F513A]">(-₹${formatNumber(o.sample_credit_applied_inr)} sample adjusted)</span>` : ''}</p>
                           </div>
                           <div class="flex flex-wrap items-center gap-2">
-                            ${stage !== 'Delivered' && stage !== 'Completed' ? `
+                            ${paySt === 'PENDING_ADVANCE' ? `
+                              <button type="button" data-action="open-pay-advance-modal" data-order-id="${o.id}" class="px-3.5 py-1.5 rounded-lg bg-[#C8A97E] hover:bg-[#B89668] text-[#14181F] text-xs font-extrabold shadow-xs transition">💳 Pay 100% Advance (Escrow)</button>
+                            ` : ''}
+                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#18222F] hover:bg-[#0F1722] text-white text-xs font-semibold transition">📍 Track Order</button>
+                            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-[#18222F] text-xs font-semibold transition">🧾 GST Invoice / PO</button>
+                            ${(paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED') && stage !== 'Completed' ? `
                               <button type="button" data-action="buyer-confirm-delivery" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#1F513A] text-white text-xs font-semibold">Confirm Delivery Receipt</button>
+                            ` : ''}
+                            ${(stage === 'Delivered' || stage === 'Completed') && !alreadyReviewed ? `
+                              <button type="button" data-action="open-review-modal" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold">★ Rate &amp; Review Mill</button>
                             ` : ''}
                             <button type="button" data-action="reorder-past-order" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg kb-btn-primary text-xs font-semibold">Repeat Order</button>
                             <button type="button" data-action="open-dispute-modal" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold">Raise Dispute</button>
+                          </div>
+                        </div>
+
+                        <!-- Live Tracking Progress Strip -->
+                        <div class="p-3 rounded-lg bg-white border border-[#E2DDD3] space-y-1.5 text-xs">
+                          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span class="font-bold text-[#18222F]">Fulfilment &amp; Transit Progress (${shipProgress}%)</span>
+                            <span class="text-[#68645C]">
+                              ${ship ? `Location: <strong>${escapeHtml(ship.current_location || ship.origin_hub || 'Transit Hub')}</strong>${ship.estimated_delivery_at ? ` • ETA: <strong>${escapeHtml(ship.estimated_delivery_at)}</strong>` : ''}` : (paySt === 'PENDING_ADVANCE' ? 'Pay 100% advance into Escrow to unlock mill production & live tracking' : 'In Mill Production / Preparing Dispatch')}
+                            </span>
+                          </div>
+                          <div class="w-full h-2 rounded-full bg-[#EFECE4] overflow-hidden">
+                            <div class="h-full rounded-full ${ship && ship.is_delayed ? 'bg-rose-600' : 'bg-[#1F513A]'}" style="width: ${shipProgress}%"></div>
                           </div>
                         </div>
 
@@ -5521,12 +5629,12 @@
                           <div>
                             <span class="text-[10px] font-semibold uppercase text-[#78736A] block">4-Point QA Report</span>
                             <strong class="font-mono text-[#14181F]">${escapeHtml(insp ? (insp.report_number || insp.inspection_number) : 'Pending QA')}</strong>
-                            <div class="text-[10.5px] text-[#1F513A] font-semibold">${escapeHtml(insp ? (insp.status || insp.result) : 'Scheduled prior to dispatch')}</div>
+                            <div class="text-[10px] text-[#1F513A] font-semibold">${escapeHtml(insp ? (insp.status || insp.result) : 'Scheduled prior to dispatch')}</div>
                           </div>
                           <div>
                             <span class="text-[10px] font-semibold uppercase text-[#78736A] block">Logistics Shipment</span>
                             <strong class="font-mono text-[#14181F]">${escapeHtml(ship ? ship.shipment_number : 'Pending Dispatch')}</strong>
-                            <div class="text-[10.5px] text-[#68645C] truncate">${ship && ship.tracking_reference ? `LR: ${escapeHtml(ship.tracking_reference)}` : 'Assigned upon handover'}</div>
+                            <div class="text-[10.5px] text-[#68645C] truncate">${ship && ship.lr_number ? `LR: ${escapeHtml(ship.lr_number)}` : 'Assigned upon handover'}</div>
                           </div>
                         </div>
 
@@ -5538,6 +5646,7 @@
                         ` : ''}
                       </div>
                     `;
+                        })()}`
                   }).join('')}
                 </div>
                 `}
@@ -5591,8 +5700,14 @@
             ` : ''}
 
             ${tab === 'documents' ? `
-              <div class="bg-white rounded-xl border border-[#E2DDD3] p-5 shadow-2xs">
-                <h2 class="font-display text-base font-extrabold text-[#14181F] mb-4">Trade Documents, Purchase Orders, Tax Invoices, QA Reports &amp; Certificates</h2>
+              <div class="bg-white rounded-xl border border-[#E2DDD3] p-5 shadow-2xs space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 class="font-display text-base font-extrabold text-[#14181F]">Trade Documents, Purchase Orders, GST Tax Invoices, QA Reports &amp; Certificates</h2>
+                    <p class="text-xs text-[#68645C]">Download GST-compliant PDF invoices or upload KYC &amp; lab compliance files to encrypted cloud storage.</p>
+                  </div>
+                  <button type="button" data-action="open-upload-doc-modal" class="px-3.5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">+ Upload Trade / KYC File</button>
+                </div>
                 <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
                   ${myOrders.map(o => `
                     <div class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] flex flex-col justify-between">
@@ -5601,7 +5716,10 @@
                         <div class="font-bold text-sm text-[#14181F] mt-2">PO &amp; Commercial Invoice — ${escapeHtml(o.order_number)}</div>
                         <div class="text-[#68645C] mt-0.5">${escapeHtml(o.product_title || o.product_name)} • ${formatINR(o.grand_total_inr || o.total_amount)}</div>
                       </div>
-                      <div class="mt-3 pt-2 border-t border-[#E4DFD4] text-[11px] font-semibold text-[#1F513A]">✓ Digitally Signed &amp; GST Verified</div>
+                      <div class="mt-3 pt-2 border-t border-[#E4DFD4] flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-semibold text-[#1F513A]">${o.payment_status === 'ESCROW_HELD' || o.payment_status === 'ESCROW_RELEASED' ? '✓ 100% Escrow Verified' : '⏳ Advance Escrow Pending'}</span>
+                        <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#18222F] text-white text-[11px] font-semibold">Open / Print PDF</button>
+                      </div>
                     </div>
                   `).join('')}
                   ${myDocs.map(d => `
@@ -5611,7 +5729,10 @@
                         <div class="font-bold text-sm text-[#14181F] mt-2">${escapeHtml(d.doc_title)}</div>
                         <div class="text-[#68645C] mt-0.5">Scope: ${escapeHtml(d.visibility_scope)}</div>
                       </div>
-                      <div class="mt-3 pt-2 border-t border-[#E4DFD4] text-[11px] font-semibold text-[#7A5C38]">Verified Compliance Record</div>
+                      <div class="mt-3 pt-2 border-t border-[#E4DFD4] flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-semibold text-[#7A5C38]">Verified Record</span>
+                        ${d.storage_path ? `<button type="button" data-action="download-trade-doc" data-doc-id="${d.id}" class="px-2.5 py-1 rounded border border-[#D5CFC2] bg-white text-[#18222F] text-[11px] font-semibold">Download File</button>` : ''}
+                      </div>
                     </div>
                   `).join('')}
                 </div>
@@ -5983,23 +6104,44 @@
                 <div class="space-y-4">
                   ${myOrders.map(o => {
                     const st = o.order_stage || o.order_status || 'Production Pending';
+                    const paySt = o.payment_status || 'ESCROW_HELD';
+                    const escrowReady = paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED';
+                    const ship = (DB.shipments || []).find(sh => sh && sh.order_id === o.id) || null;
                     return `
                       <div class="rounded-xl border border-[#E2DDD3] p-4 space-y-3 text-xs">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <span class="font-mono font-bold text-[#7A5C38]">${escapeHtml(o.order_number)}</span>
-                            <h3 class="font-display font-bold text-sm text-[#14181F]">${escapeHtml(o.product_title || o.product_name)}</h3>
-                            <p class="text-[#68645C]">Buyer: <strong>${escapeHtml(String(o.buyer_company || 'Registered Buyer').replace(/^\[DEMO\]\s*/i, ''))}</strong> • Qty: <strong>${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</strong> • Value: <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong></p>
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="font-mono font-bold text-[#7A5C38]">${escapeHtml(o.order_number)}</span>
+                              <span class="px-2 py-0.5 rounded border text-[10px] font-bold ${escrowReady ? 'bg-[#EAF2EE] text-[#1F513A] border-[#C4D9CE]' : 'bg-amber-50 text-amber-900 border-amber-200'}">
+                                ${paySt === 'ESCROW_RELEASED' ? '✓ Escrow Released' : (escrowReady ? '🛡️ 100% Advance Secured in Escrow' : '⏳ Awaiting Buyer 100% Advance')}
+                              </span>
+                            </div>
+                            <h3 class="font-display font-bold text-sm text-[#14181F] mt-1">${escapeHtml(o.product_title || o.product_name)}</h3>
+                            <p class="text-[#68645C]">Buyer: <strong>${escapeHtml(String(o.buyer_company || 'Verified Platform Buyer').replace(/^\[DEMO\]\s*/i, ''))}</strong> • Qty: <strong>${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</strong> • Value: <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong></p>
                           </div>
-                          <span class="px-3 py-1 rounded bg-[#EFECE4] text-[#18222F] font-bold">${escapeHtml(st)}</span>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-3 py-1 rounded bg-[#EFECE4] text-[#18222F] font-bold">${escapeHtml(st)}</span>
+                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#18222F] text-white font-semibold">📍 Track</button>
+                            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-2.5 py-1 rounded border border-[#D5CFC2] text-[#18222F] font-semibold">🧾 Invoice</button>
+                          </div>
                         </div>
-                        <div class="pt-2 border-t border-[#EFECE6] flex flex-wrap items-center gap-1.5">
-                          <span class="text-[11px] font-semibold text-[#68645C] mr-1">Update Authorized Mill Stage:</span>
-                          ${['Seller Accepted', 'Production Started', 'Production In Progress', 'Quality Inspection', 'Ready for Dispatch', 'Handed Over to Logistics'].map(nextSt => `
-                            <button type="button" data-action="seller-advance-order" data-order-id="${o.id}" data-stage="${nextSt}" class="px-2.5 py-1 rounded border ${st === nextSt ? 'bg-[#18222F] text-white border-[#18222F]' : 'bg-[#FAF8F5] text-[#18222F] border-[#D5CFC2] hover:bg-[#EFECE4]'} font-semibold text-[11px] transition">
-                              ${nextSt}
+                        <div class="pt-2 border-t border-[#EFECE6] flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="text-[11px] font-semibold text-[#68645C] mr-1">Update Mill Stage:</span>
+                            ${['Seller Accepted', 'Production Started', 'Production In Progress', 'Quality Inspection', 'Ready for Dispatch'].map(nextSt => `
+                              <button type="button" data-action="seller-advance-order" data-order-id="${o.id}" data-stage="${nextSt}" ${!escrowReady ? 'disabled title="Locked until Buyer 100% Advance is verified in Escrow"' : ''} class="px-2.5 py-1 rounded border ${st === nextSt ? 'bg-[#18222F] text-white border-[#18222F]' : 'bg-[#FAF8F5] text-[#18222F] border-[#D5CFC2] hover:bg-[#EFECE4]'} font-semibold text-[11px] transition disabled:opacity-45 disabled:cursor-not-allowed">
+                                ${nextSt}
+                              </button>
+                            `).join('')}
+                          </div>
+                          ${ship ? `
+                            <span class="text-[11px] font-mono font-bold text-[#1F513A]">✓ Dispatched (${escapeHtml(ship.shipment_number)} • LR ${escapeHtml(ship.lr_number || '')})</span>
+                          ` : `
+                            <button type="button" data-action="open-dispatch-modal" data-order-id="${o.id}" ${!escrowReady ? 'disabled' : ''} class="px-3 py-1.5 rounded-lg bg-[#1F513A] hover:bg-[#173E2C] text-white font-semibold text-[11px] transition disabled:opacity-45 disabled:cursor-not-allowed">
+                              🚚 Dispatch &amp; Create Shipment (LR / E-Way) &rarr;
                             </button>
-                          `).join('')}
+                          `}
                         </div>
                       </div>
                     `;
@@ -6173,6 +6315,55 @@
             </div>
 
             ${(tab === 'overview' || tab === 'verifications') ? `
+              <!-- Escrow Advance Settlement & Mill Payout Queue -->
+              <div class="bg-white rounded-xl border border-[#E2DDD3] p-5 shadow-2xs mb-6">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+                  <div>
+                    <h2 class="font-display text-base font-extrabold text-[#14181F]">100% Advance Escrow Verification &amp; Mill Payout Settlement</h2>
+                    <p class="text-xs text-[#68645C]">Verify Buyer 100% advance UTRs to unlock mill production, and release escrow funds only after completed delivery + QA approval.</p>
+                  </div>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead class="bg-[#FAF8F5] text-[#68645C] uppercase border-b border-[#EAE5DB]">
+                      <tr>
+                        <th class="p-2.5">Order #</th>
+                        <th class="p-2.5">Contract Total</th>
+                        <th class="p-2.5">Escrow Channel / UTR</th>
+                        <th class="p-2.5">Order Stage</th>
+                        <th class="p-2.5">Payment Status</th>
+                        <th class="p-2.5">Escrow Action</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-[#EFECE6]">
+                      ${(DB.orders || []).map(o => {
+                        const paySt = o.payment_status || 'PENDING_ADVANCE';
+                        return `
+                          <tr>
+                            <td class="p-2.5 font-mono font-bold text-[#7A5C38]">${escapeHtml(o.order_number)}</td>
+                            <td class="p-2.5 font-bold">${formatINR(o.grand_total_inr || o.total_amount)}</td>
+                            <td class="p-2.5 font-mono">${escapeHtml(o.payment_gateway || 'ESCROW')} • ${escapeHtml(o.payment_reference || 'Awaiting UTR')}</td>
+                            <td class="p-2.5">${escapeHtml(o.order_stage || o.order_status)}</td>
+                            <td class="p-2.5 font-bold">${escapeHtml(paySt)}</td>
+                            <td class="p-2.5">
+                              <div class="flex flex-wrap gap-1.5">
+                                ${(paySt === 'PENDING_ADVANCE' || paySt === 'UTR_SUBMITTED') ? `
+                                  <button type="button" data-action="admin-verify-escrow" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#1F513A] text-white font-semibold text-[11px]">Confirm 100% Escrow Received</button>
+                                ` : ''}
+                                ${paySt === 'ESCROW_HELD' ? `
+                                  <button type="button" data-action="admin-release-escrow" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#18222F] text-[#E5D3B3] font-semibold text-[11px]">Release Payout to Mill</button>
+                                ` : ''}
+                                <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-2 py-1 rounded border border-[#D5CFC2] text-[#18222F] text-[11px]">Invoice</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               <div class="bg-white rounded-xl border border-[#E2DDD3] p-5 shadow-2xs mb-6">
                 <div class="flex items-center justify-between mb-3.5">
                   <div>
@@ -6420,24 +6611,34 @@
                           ${s.is_delayed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">DELAY FLAGGED</span>` : ''}
                         </div>
                         <h3 class="font-display font-bold text-base text-[#14181F] mt-1">${escapeHtml(s.origin_hub || s.origin_city || 'Origin Hub')} &rarr; ${escapeHtml(s.destination_hub || s.destination_city || 'Destination Hub')} (Order: ${escapeHtml(s.order_id)})</h3>
-                        <p class="text-xs text-[#68645C] mt-0.5">Carrier: <strong>${escapeHtml(s.carrier || 'Logistics Partner')}</strong> • Vehicle: <strong>${escapeHtml(s.vehicle_number || 'Pending Assignment')}</strong></p>
+                        <p class="text-xs text-[#68645C] mt-0.5">Carrier: <strong>${escapeHtml(s.carrier || 'Logistics Partner')}</strong> • Vehicle: <strong>${escapeHtml(s.vehicle_number || 'Pending Assignment')}</strong>${s.eway_bill_number ? ` • E-Way: <strong class="font-mono">${escapeHtml(s.eway_bill_number)}</strong>` : ''}${s.estimated_delivery_at ? ` • ETA: <strong>${escapeHtml(s.estimated_delivery_at)}</strong>` : ''}</p>
                       </div>
                       ${s.buyer_org_id ? `
                       <button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(s.buyer_org_id)}" data-context-type="SHIPMENT" data-context-id="${escapeHtml(s.shipment_number)}" class="px-3 py-1.5 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">
-                        Shipment Message
+                        Escrow Shipment Thread
                       </button>
                       ` : ''}
                     </div>
 
                     <!-- Checkpoint History -->
                     <div class="p-3 rounded-lg bg-[#FAF8F5] border border-[#EAE5DB] space-y-1.5 text-xs">
-                      <div class="font-bold text-[#14181F]">Verified Checkpoint &amp; POD Events:</div>
+                      <div class="flex items-center justify-between font-bold text-[#14181F]">
+                        <span>Verified Checkpoint &amp; POD Events (${Number(s.progress_pct || 0)}% Complete):</span>
+                        <span class="font-mono text-[10.5px] text-[#7A5C38]">${escapeHtml(s.current_location || '')}</span>
+                      </div>
                       ${(s.events || []).map(ev => `
                         <div class="flex flex-wrap justify-between text-[11px] text-[#4A4E54]">
                           <span><strong>[${escapeHtml(ev.status)}]</strong> ${escapeHtml(ev.checkpoint)} — ${escapeHtml(ev.note)}</span>
                           <span class="font-mono text-[#78736A]">${escapeHtml(ev.timestamp)}</span>
                         </div>
                       `).join('')}
+                    </div>
+
+                    <!-- Inline Hub / Checkpoint & POD Update Fields -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <input id="shp-cp-${s.id}" type="text" placeholder="Current City / Hub (e.g. Vadodara Toll Plaza)" class="kb-input text-xs py-1.5 px-2.5" />
+                      <input id="shp-note-${s.id}" type="text" placeholder="Transit update note / seal status" class="kb-input text-xs py-1.5 px-2.5" />
+                      <input id="shp-pod-${s.id}" type="text" placeholder="POD Ref (if marking Delivered)" class="kb-input text-xs py-1.5 px-2.5 font-mono" />
                     </div>
 
                     <!-- Logistics Lifecycle Transition Controls -->
@@ -6644,66 +6845,90 @@
       `);
     }
 
+    function checkClientContactLeak(text = '') {
+      const src = String(text || '').trim();
+      if (!src) return null;
+      if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(src)) return 'Email addresses cannot be shared in buyer-seller messages.';
+      if (/(?:https?:\/\/|www\.|wa\.me\/|t\.me\/|instagram\.com|linkedin\.com|[a-z0-9-]{2,}\.(?:com|in|co\.in|org|net|io|biz|shop|site)(?:\/|\b))/i.test(src)) return 'Website links and social URLs are blocked by Escrow Policy.';
+      if (/\b(?:whatsapp|watsapp|whatsap|telegram|wechat|call\s*me|call\s*on|ring\s*me|phone\s*no|mobile\s*no|contact\s*no|direct\s*deal|outside\s*platform|gpay|phonepe|paytm|upi\s*id|insta(?:gram)?\s*id)\b/i.test(src)) return 'Direct-contact or off-platform deal solicitation is blocked.';
+      if (/\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/i.test(src) || /\b[A-Z]{5}[0-9]{4}[A-Z]\b/i.test(src)) return 'Sharing GSTIN or PAN numbers inside messages is disabled.';
+      const phoneCandidates = src.match(/(?:\+?\d[\d\s\-().]{7,16}\d)/g) || [];
+      for (const cand of phoneCandidates) {
+        if (/^(?:ORD|RFQ|QT|SMP|SHP|BATCH|LOT|QC|KB)-/i.test(cand.trim())) continue;
+        const digits = cand.replace(/\D/g, '');
+        if (digits.length >= 10 && digits.length <= 13 && ((digits.length === 10 && /^[6-9]/.test(digits)) || digits.length > 10 || /^\s*(?:\+|00)/.test(cand))) {
+          return 'Sharing mobile or phone numbers is blocked to protect Kapda Bazaar 100% Escrow.';
+        }
+      }
+      return null;
+    }
+
     function openDirectOrderModal(productId) {
       const raw = DB.products.find(p => p.id === productId) || DB.products[0];
       const p = getSanitizedProduct(raw);
-      const lc = calculateLandedCost(p.price_per_unit, p.moq_qty * 2);
-      const defaultAddr = ACTIVE_USER ? [ACTIVE_USER.company_name, ACTIVE_USER.city, ACTIVE_USER.state].filter(Boolean).join(', ') : '';
+      const initQty = Number(p.moq_qty) * 2;
+      const lc = calculateLandedCost(p.price_per_unit, initQty, 4500, 5);
+      const defaultAddr = ACTIVE_USER ? [ACTIVE_USER.city, ACTIVE_USER.state].filter(Boolean).join(', ') : '';
       openModal(`
         <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
           <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-[#1F513A]">Direct Commercial Purchase Order</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#1F513A]">100% Advance Escrow Purchase Order</span>
             <h2 class="font-display text-xl font-extrabold text-[#14181F]">Place Bulk Mill Order</h2>
           </div>
           <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
         </div>
-        <form id="kb-direct-order-form" data-product-id="${p.id}" class="space-y-3.5 text-xs">
-          <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] flex items-center justify-between">
+        <form id="kb-direct-order-form" data-product-id="${p.id}" data-base-price="${p.price_per_unit}" data-moq="${p.moq_qty}" class="space-y-3.5 text-xs">
+          <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] flex items-center justify-between gap-3">
             <div>
               <span class="font-mono font-bold text-[#7A5C38]">${escapeHtml(p.product_code)}</span>
               <div class="font-bold text-sm text-[#14181F]">${escapeHtml(p.product_name)}</div>
-              <div class="text-[#68645C]">Ex-Mill Price: ₹${formatNumber(p.price_per_unit)}/${escapeHtml(p.moq_unit)} • MOQ: ${formatNumber(p.moq_qty)} ${escapeHtml(p.moq_unit)}</div>
+              <div class="text-[#68645C]">Base Ex-Mill: ₹${formatNumber(p.price_per_unit)}/${escapeHtml(p.moq_unit)} • MOQ: ${formatNumber(p.moq_qty)} • 3x (-4%) • 10x (-8%)</div>
             </div>
-            <div class="text-right font-mono font-bold text-[#18222F]">Est. Landed: ${formatINR(lc.grandTotal)}</div>
+            <div class="text-right font-mono font-bold text-[#18222F] shrink-0">
+              <div id="direct-order-tier-badge" class="text-[10px] text-[#1F513A]">Standard Lot Rate</div>
+              <div id="direct-order-total-preview">100% Advance: ${formatINR(lc.grandTotal)}</div>
+            </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block font-bold text-[#2C3238] mb-1">Order Quantity (${escapeHtml(p.moq_unit)}) *</label>
-              <input id="direct-order-qty" type="number" min="${p.moq_qty}" required value="${p.moq_qty * 2}" class="kb-input" />
+              <input id="direct-order-qty" type="number" min="${p.moq_qty}" required value="${initQty}" oninput="(function(el){const f=el.closest('form');const bp=Number(f.dataset.basePrice||0);const moq=Math.max(1,Number(f.dataset.moq||1));const q=Math.max(1,Number(el.value||moq));let disc=1,lbl='Standard Lot Rate';if(q>=moq*10){disc=0.92;lbl='Contract Tier (-8%)';}else if(q>=moq*3){disc=0.96;lbl='Volume Tier (-4%)';}const mat=Math.round(bp*disc*q);const tot=mat+Math.round(mat*0.05)+4500;document.getElementById('direct-order-tier-badge').textContent=lbl+' @ ₹'+(bp*disc).toFixed(2);document.getElementById('direct-order-total-preview').textContent='100% Advance: ₹'+tot.toLocaleString('en-IN');})(this)" class="kb-input" />
             </div>
             <div>
-              <label class="block font-bold text-[#2C3238] mb-1">Payment &amp; Commercial Terms</label>
-              <select id="direct-order-terms" class="kb-input">
-                <option value="30% Advance, 70% Prior to Dispatch">30% Advance, 70% Prior to Dispatch (Escrow)</option>
-                <option value="50% Advance, 50% on Delivery">50% Advance, 50% on Delivery</option>
-                <option value="Letter of Credit (LC 60 Days)">Letter of Credit (LC 60 Days)</option>
-              </select>
+              <label class="block font-bold text-[#2C3238] mb-1">Escrow Payment Mandate</label>
+              <input id="direct-order-terms" type="text" readonly value="100% Advance Secured in Kapda Bazaar Escrow" class="kb-input bg-[#EAF2EE] border-[#C4D9CE] font-bold text-[#1F513A]" />
             </div>
           </div>
+          <div class="p-2.5 rounded-lg bg-[#EAF2EE] border border-[#C4D9CE] text-[11px] text-[#1F513A]">
+            🛡️ <strong>Escrow Trade Protection:</strong> Your 100% advance stays safely in Kapda Bazaar Escrow until 4-Point Quality Inspection passes &amp; you confirm delivery receipt.
+          </div>
           <div>
-            <label class="block font-bold text-[#2C3238] mb-1">Factory Delivery Address *</label>
+            <label class="block font-bold text-[#2C3238] mb-1">Factory Delivery Hub &amp; Address (Only Shared With Assigned Logistics Partner) *</label>
             <input id="direct-order-addr" type="text" required value="${escapeHtml(defaultAddr)}" placeholder="Enter full factory / warehouse delivery address" class="kb-input" />
           </div>
           <div class="flex justify-end gap-2.5 pt-2">
             <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">Cancel</button>
-            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Issue Binding Purchase Order &rarr;</button>
+            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Create Order &amp; Pay 100% Advance &rarr;</button>
           </div>
         </form>
       `);
     }
 
     function openMessageModal(recipientOrgId, contextType, contextId) {
-      const fallbackOrg = (DB.organizations || []).find(o => o && o.primary_role === 'SELLER') || { id: '', org_name: 'Counterparty Organization' };
+      const fallbackOrg = (DB.organizations || []).find(o => o && o.primary_role === 'SELLER') || { id: '', org_name: 'Verified Partner Desk' };
       const recOrg = getOrgById(recipientOrgId) || fallbackOrg;
       const ctxType = contextType || 'GENERAL';
       const ctxId = contextId || 'INQUIRY';
       openModal(`
         <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
           <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Enterprise Trade Communication</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Moderated Escrow Communication Desk</span>
             <h2 class="font-display text-xl font-extrabold text-[#14181F]">Message ${escapeHtml(String(recOrg.org_name).replace(/^\[DEMO\]\s*/i, ''))}</h2>
           </div>
           <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <div class="mb-3.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 leading-relaxed">
+          🛡️ <strong>Anti-Circumvention Escrow Firewall:</strong> Buyer &amp; Seller direct contact is disabled. Sharing phone numbers, emails, WhatsApp, URLs, GSTIN, or PAN is automatically blocked by platform compliance.
         </div>
         <form id="kb-message-form" data-recipient-org="${escapeHtml(recOrg.id)}" data-context-type="${escapeHtml(ctxType)}" data-context-id="${escapeHtml(ctxId)}" class="space-y-3.5 text-xs">
           <div class="grid grid-cols-2 gap-3">
@@ -6721,12 +6946,429 @@
             <input id="msg-subject-input" type="text" required placeholder="e.g. Technical & commercial inquiry (${escapeHtml(ctxId)})" class="kb-input" />
           </div>
           <div>
-            <label class="block font-bold text-[#2C3238] mb-1">Message Body *</label>
-            <textarea id="msg-body-input" rows="3" required placeholder="Write your specifications, dye-lot tolerances, or dispatch inquiry..." class="kb-input"></textarea>
+            <label class="block font-bold text-[#2C3238] mb-1">Technical / Spec Message (No Phone, Email or Links) *</label>
+            <textarea id="msg-body-input" rows="3" required placeholder="Ask only technical GSM, shade Delta-E, shrinkage, or dispatch schedule questions..." class="kb-input"></textarea>
           </div>
           <div class="flex justify-end gap-2.5 pt-2">
             <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">Cancel</button>
-            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Send Trade Message &rarr;</button>
+            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Send Moderated Message &rarr;</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function openTrackLookupModal() {
+      const myOrds = (DB && Array.isArray(DB.orders)) ? DB.orders : [];
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Live Supply Chain &amp; Consignment Tracking</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Track Purchase Order or LR / Shipment</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <form id="kb-track-lookup-form" class="space-y-3.5 text-xs">
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="track-lookup-input" type="text" required placeholder="Enter Order # (e.g. ORD-2026-9001) or Shipment / LR # (e.g. SHP-2026-401)" class="kb-input font-mono flex-1" />
+            <button type="submit" class="px-5 py-2.5 rounded-lg kb-btn-primary font-semibold shrink-0">Track Consignment &rarr;</button>
+          </div>
+          ${!ACTIVE_USER ? `
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] text-[#4A4E54]">
+              Sign in with your Buyer, Seller, or Logistics account to view encrypted organization shipment telemetry and Batch/QA checkpoints.
+            </div>
+          ` : (myOrds.length > 0 ? `
+            <div class="space-y-1.5">
+              <div class="font-bold text-[#18222F]">Quick Track Your Active Orders:</div>
+              <div class="flex flex-wrap gap-2">
+                ${myOrds.slice(0, 6).map(o => `
+                  <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#EFECE4] border border-[#E2DDD3] font-mono font-semibold text-[#18222F]">
+                    📍 ${escapeHtml(o.order_number)} (${escapeHtml(o.order_stage || o.order_status)})
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : `<div class="text-[#68645C]">No active orders in your account yet.</div>`)}
+        </form>
+      `);
+    }
+
+    function openOrderTrackerModal(orderOrPayload) {
+      let o = null;
+      let sh = null;
+      let batch = null;
+      let insp = null;
+      if (orderOrPayload && typeof orderOrPayload === 'object' && orderOrPayload.order) {
+        o = orderOrPayload.order;
+        sh = orderOrPayload.shipment || null;
+        batch = orderOrPayload.batch || null;
+        insp = orderOrPayload.inspection || null;
+      } else {
+        const oid = typeof orderOrPayload === 'string' ? orderOrPayload : '';
+        o = (DB.orders || []).find(x => x.id === oid || x.order_number === oid) || null;
+        if (o) {
+          sh = (DB.shipments || []).find(s => s && s.order_id === o.id) || null;
+          batch = (DB.batches || []).find(b => b && b.order_id === o.id) || null;
+          insp = (DB.inspections || []).find(i => i && i.order_id === o.id) || null;
+        }
+      }
+      if (!o) {
+        showToast('Order Not Found', 'Could not locate tracking record for this order.', 'warn');
+        return;
+      }
+      const st = o.order_stage || o.order_status || 'Production Pending';
+      const paySt = o.payment_status || 'ESCROW_HELD';
+      const stLow = st.toLowerCase();
+      const shpSt = String(sh ? (sh.assignment_status || sh.status || '') : '').toUpperCase();
+      let stepIdx = 0;
+      if (paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED') stepIdx = 1;
+      if (stLow.includes('production') || stLow.includes('accepted') || batch) stepIdx = Math.max(stepIdx, 2);
+      if (stLow.includes('quality') || (insp && insp.status === 'APPROVED')) stepIdx = Math.max(stepIdx, 3);
+      if (stLow.includes('ready') || stLow.includes('handed over') || sh) stepIdx = Math.max(stepIdx, 4);
+      if (stLow.includes('transit') || shpSt === 'IN_TRANSIT' || shpSt === 'PICKED_UP') stepIdx = Math.max(stepIdx, 5);
+      if (stLow.includes('delivered') || stLow.includes('completed') || shpSt === 'DELIVERED') stepIdx = 6;
+      const pct = sh ? Number(sh.progress_pct || Math.round((stepIdx / 6) * 100)) : Math.round((stepIdx / 6) * 100);
+      const steps = ['Escrow Funded', 'Mill Production', '4-Point QA', 'Dispatched / LR', 'In Transit', 'Delivered'];
+      const events = (sh && Array.isArray(sh.events)) ? sh.events : [];
+      const timeline = Array.isArray(o.timeline) ? o.timeline : [];
+
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Live End-to-End Order &amp; Logistics Telemetry</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Track ${escapeHtml(o.order_number)} — ${escapeHtml(o.product_title || o.product_name)}</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <div class="space-y-4 text-xs">
+          ${sh && sh.is_delayed ? `
+            <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-bold">
+              ⚠️ Carrier Transit Delay Alert Active — Check corridor updates below or escalate via Escrow Desk.
+            </div>
+          ` : ''}
+          <!-- Visual 6-Step Progress Bar -->
+          <div class="p-4 rounded-xl bg-[#18222F] text-white space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-[10.5px] text-[#C8A97E] uppercase font-bold">Current Stage: ${escapeHtml(st)}</div>
+                <div class="text-sm font-bold mt-0.5">${sh ? `${escapeHtml(sh.origin_city || sh.origin_hub || 'Mill Hub')} &rarr; ${escapeHtml(sh.destination_city || sh.destination_hub || 'Buyer Hub')}` : 'Awaiting Logistics Handover'}</div>
+              </div>
+              <div class="text-right font-mono">
+                <div class="text-lg font-extrabold text-[#86EFAC]">${pct}%</div>
+                <div class="text-[10px] text-slate-300">${sh && sh.estimated_delivery_at ? `ETA: ${escapeHtml(sh.estimated_delivery_at)}` : 'SLA Monitored'}</div>
+              </div>
+            </div>
+            <div class="w-full h-2.5 rounded-full bg-white/15 overflow-hidden">
+              <div class="h-full rounded-full ${sh && sh.is_delayed ? 'bg-rose-400' : 'bg-[#86EFAC]'}" style="width: ${pct}%"></div>
+            </div>
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center pt-1">
+              ${steps.map((lbl, idx) => `
+                <div class="p-1.5 rounded-lg border ${stepIdx >= idx + 1 ? 'bg-white/15 border-[#86EFAC]/60 text-white font-bold' : 'bg-white/5 border-white/10 text-slate-400'} text-[10px]">
+                  ${stepIdx >= idx + 1 ? '✓ ' : ''}${lbl}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Shipment, LR, E-Way Bill & Traceability Cards -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Shipment / LR #</span><strong class="font-mono">${escapeHtml(sh ? `${sh.shipment_number} (${sh.lr_number || sh.tracking_reference || '—'})` : 'Pending Dispatch')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Truck / E-Way Bill</span><strong class="font-mono">${escapeHtml(sh ? `${sh.vehicle_number || 'TBD'}${sh.eway_bill_number ? ' • ' + sh.eway_bill_number : ''}` : 'Not Dispatched')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Production Batch</span><strong class="font-mono">${escapeHtml(batch ? batch.batch_code : 'Pending Mill')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">4-Point QA Status</span><strong class="text-[#1F513A]">${escapeHtml(insp ? `${insp.report_number || insp.inspection_number} (${insp.status})` : 'Scheduled')}</strong></div>
+          </div>
+
+          <!-- Courier Checkpoints & Order Lifecycle -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-56 overflow-y-auto scrollbar-thin">
+              <div class="font-bold text-[#18222F]">Courier Transit Checkpoints (${events.length})</div>
+              ${events.length === 0 ? `<div class="text-[#68645C]">No transit scans recorded yet.</div>` : events.slice().reverse().map(ev => `
+                <div class="p-2 rounded bg-[#FAF8F5] border border-[#EAE5DB] text-[11px]">
+                  <div class="flex justify-between font-bold text-[#14181F]"><span>${escapeHtml(ev.status)} • ${escapeHtml(ev.checkpoint)}</span><span class="font-mono text-[#78736A]">${escapeHtml(ev.timestamp)}</span></div>
+                  <div class="text-[#4A4E54] mt-0.5">${escapeHtml(ev.note)}</div>
+                </div>
+              `).join('')}
+            </div>
+            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-56 overflow-y-auto scrollbar-thin">
+              <div class="font-bold text-[#18222F]">Escrow &amp; Production Timeline (${timeline.length})</div>
+              ${timeline.slice().reverse().map(tl => `
+                <div class="p-2 rounded bg-[#FAF8F5] border border-[#EAE5DB] text-[11px]">
+                  <div class="flex justify-between font-bold text-[#14181F]"><span>${escapeHtml(tl.stage)}</span><span class="font-mono text-[#78736A]">${escapeHtml(tl.timestamp)}</span></div>
+                  ${tl.note ? `<div class="text-[#4A4E54] mt-0.5">${escapeHtml(tl.note)}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">🧾 View GST Invoice / PO</button>
+            <button type="button" data-action="close-modal" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">Close Tracker</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function openPayAdvanceModal(orderId) {
+      const o = (DB.orders || []).find(x => x.id === orderId) || null;
+      if (!o) return;
+      const matSub = Math.round(Number(o.unit_price || 0) * Number(o.quantity || 1));
+      const ship = Number(o.shipping_cost || 4500);
+      const gstTotal = Number(o.igst_inr || ((o.cgst_inr || 0) + (o.sgst_inr || 0)) || Math.round(matSub * 0.05));
+      const rzEnabled = Boolean(STATE.paymentConfig && STATE.paymentConfig.razorpay_enabled);
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#1F513A]">100% Advance Secured Escrow Checkout</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Deposit Advance Into Escrow — ${escapeHtml(o.order_number)}</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <div class="space-y-4 text-xs">
+          <div class="p-4 rounded-xl bg-[#18222F] text-white space-y-2">
+            <div class="flex justify-between"><span>Ex-Mill Material (${formatNumber(o.quantity)} ${escapeHtml(o.unit)} × ₹${formatNumber(o.unit_price)})</span><strong class="font-mono">${formatINR(matSub)}</strong></div>
+            <div class="flex justify-between text-slate-300"><span>Estimated Freight &amp; Handling</span><strong class="font-mono">${formatINR(ship)}</strong></div>
+            <div class="flex justify-between text-slate-300"><span>GST (${o.gst_mode === 'CGST_SGST_5' ? `CGST 2.5% ₹${formatNumber(o.cgst_inr)} + SGST 2.5% ₹${formatNumber(o.sgst_inr)}` : `IGST 5%`})</span><strong class="font-mono">${formatINR(gstTotal)}</strong></div>
+            ${o.sample_credit_applied_inr ? `<div class="flex justify-between text-[#86EFAC]"><span>Approved Sample Adjustment Credit</span><strong class="font-mono">-${formatINR(o.sample_credit_applied_inr)}</strong></div>` : ''}
+            <div class="pt-2 border-t border-white/15 flex justify-between items-center text-sm">
+              <span class="font-bold text-[#E5D3B3]">Total 100% Advance Payable to Escrow</span>
+              <strong class="text-lg font-extrabold text-[#86EFAC] font-mono">${formatINR(o.grand_total_inr || o.total_amount)}</strong>
+            </div>
+          </div>
+
+          ${rzEnabled ? `
+            <div class="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E2DDD3] flex items-center justify-between gap-3">
+              <div>
+                <div class="font-bold text-[#14181F]">Instant Online Escrow Payment (Razorpay UPI / NetBanking / Card)</div>
+                <div class="text-[#68645C]">Auto-verifies signature and immediately unlocks mill production.</div>
+              </div>
+              <button type="button" data-action="pay-razorpay-advance" data-order-id="${o.id}" class="px-4 py-2 rounded-lg bg-[#1F513A] text-white font-bold shrink-0">Pay Online Now &rarr;</button>
+            </div>
+          ` : ''}
+
+          <form id="kb-pay-advance-form" data-order-id="${o.id}" class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] space-y-3">
+            <div class="font-bold text-[#14181F]">Submit B2B RTGS / NEFT / Corporate UPI Advance UTR Reference</div>
+            <p class="text-[11px] text-[#68645C]">Transfer <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong> to Kapda Bazaar Escrow Settlement Desk and enter your bank UTR / transaction reference below. Mill production unlocks immediately upon Escrow settlement confirmation.</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block font-bold text-[#2C3238] mb-1">Transfer Channel</label>
+                <select id="escrow-channel-input" class="kb-input">
+                  <option value="RTGS / NEFT Corporate Transfer">RTGS / NEFT Corporate Transfer</option>
+                  <option value="IMPS Business Transfer">IMPS Business Transfer</option>
+                  <option value="Corporate UPI">Corporate UPI</option>
+                </select>
+              </div>
+              <div>
+                <label class="block font-bold text-[#2C3238] mb-1">Bank UTR / Transaction Reference * (min 8 chars)</label>
+                <input id="escrow-utr-input" type="text" required minlength="8" placeholder="e.g. HDFC526198204112" class="kb-input font-mono uppercase" />
+              </div>
+            </div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">Pay Later</button>
+              <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">Submit 100% Advance Reference &rarr;</button>
+            </div>
+          </form>
+        </div>
+      `);
+    }
+
+    function openDispatchModal(orderId) {
+      const o = (DB.orders || []).find(x => x.id === orderId) || null;
+      if (!o) return;
+      const ewayMandatory = Number(o.total_amount || 0) >= 50000;
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#1F513A]">Logistics Handover &amp; Dispatch Manifest</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Dispatch Order ${escapeHtml(o.order_number)}</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <form id="kb-dispatch-handover-form" data-order-id="${o.id}" class="space-y-3 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Transporter / Logistics Partner *</label>
+              <input id="disp-carrier-input" type="text" required value="Kapda Freight Express Corridor" class="kb-input" />
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">LR / AWB Number *</label>
+              <input id="disp-lr-input" type="text" required placeholder="e.g. LR-GJ-882941" class="kb-input font-mono uppercase" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Vehicle / Truck Registration</label>
+              <input id="disp-vehicle-input" type="text" placeholder="e.g. GJ-05-BT-4920" class="kb-input font-mono uppercase" />
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">GST E-Way Bill No. ${ewayMandatory ? '* (Mandatory >= ₹50k)' : '(Optional)'}</label>
+              <input id="disp-eway-input" type="text" ${ewayMandatory ? 'required' : ''} placeholder="12-digit E-Way Bill #" class="kb-input font-mono uppercase" />
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-3">
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Bales / Rolls Count</label>
+              <input id="disp-rolls-input" type="number" min="1" value="${Math.max(1, Math.round(Number(o.quantity || 100) / 50))}" class="kb-input" />
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Net Weight (kg)</label>
+              <input id="disp-wt-input" type="number" min="1" value="${Number(o.quantity || 100)}" class="kb-input" />
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Est. Transit Days</label>
+              <input id="disp-eta-days-input" type="number" min="1" value="4" class="kb-input" />
+            </div>
+          </div>
+          <div class="flex justify-end gap-2.5 pt-2">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-lg bg-[#1F513A] text-white font-semibold">Generate Shipment &amp; Handover &rarr;</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function openGstInvoiceModal(orderId) {
+      const o = (DB.orders || []).find(x => x.id === orderId) || null;
+      if (!o) return;
+      const prod = (DB.products || []).find(p => p && p.id === o.product_id) || {};
+      const matSub = Math.round(Number(o.unit_price || 0) * Number(o.quantity || 1));
+      const ship = Number(o.shipping_cost || 4500);
+      const gstTotal = Number(o.igst_inr || ((o.cgst_inr || 0) + (o.sgst_inr || 0)) || Math.round(matSub * 0.05));
+      const hsn = prod.parent_group === 'Yarn' ? '5205' : (prod.parent_group === 'Denim' ? '5209' : (String(prod.subcategory || '').toLowerCase().includes('knit') ? '6006' : '5208'));
+      const sh = (DB.shipments || []).find(s => s && s.order_id === o.id) || null;
+      const inv = (DB.inspections || []).find(i => i && i.order_id === o.id) || null;
+      openModal(`
+        <div class="space-y-4 text-xs" id="gst-invoice-printable">
+          <div class="flex items-start justify-between border-b-2 border-[#18222F] pb-4">
+            <div>
+              <div class="font-display text-lg font-extrabold text-[#14181F]">KAPDA BAZAAR — ESCROW TAX INVOICE &amp; PURCHASE ORDER</div>
+              <div class="text-[11px] text-[#68645C]">B2B Textile Escrow Trade Intermediary • Protected Counterparty Fulfillment</div>
+            </div>
+            <div class="text-right font-mono">
+              <div class="font-bold text-[#14181F]">INV-${escapeHtml(o.order_number)}</div>
+              <div class="text-[10.5px] text-[#68645C]">Date: ${escapeHtml(String(o.created_at || new Date().toISOString()).slice(0, 10))}</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]">
+            <div>
+              <div class="text-[10px] font-bold uppercase text-[#78736A]">Consignor / Supplying Mill (Escrow Masked)</div>
+              <div class="font-bold text-[#14181F] mt-0.5">${escapeHtml(String(o.seller_company || 'Verified Mill'))}</div>
+              <div class="text-[#68645C]">Origin Hub: ${escapeHtml(sh ? (sh.origin_city || 'Surat, Gujarat') : 'Verified Mill Hub')}</div>
+            </div>
+            <div>
+              <div class="text-[10px] font-bold uppercase text-[#78736A]">Consignee / Buyer Organization</div>
+              <div class="font-bold text-[#14181F] mt-0.5">${escapeHtml(String(o.buyer_company || (ACTIVE_USER ? ACTIVE_USER.company_name : 'Verified Buyer')))}</div>
+              <div class="text-[#68645C]">Destination: ${escapeHtml(o.delivery_address || 'India')}</div>
+            </div>
+          </div>
+          <table class="w-full text-left border border-[#E2DDD3]">
+            <thead class="bg-[#18222F] text-white">
+              <tr>
+                <th class="p-2.5">Description of Goods</th>
+                <th class="p-2.5">HSN</th>
+                <th class="p-2.5 text-right">Qty</th>
+                <th class="p-2.5 text-right">Rate</th>
+                <th class="p-2.5 text-right">Taxable Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="border-b border-[#EAE5DB]">
+                <td class="p-2.5 font-semibold text-[#14181F]">${escapeHtml(o.product_title || o.product_name)}</td>
+                <td class="p-2.5 font-mono">${hsn}</td>
+                <td class="p-2.5 text-right font-mono">${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</td>
+                <td class="p-2.5 text-right font-mono">₹${formatNumber(o.unit_price)}</td>
+                <td class="p-2.5 text-right font-mono font-bold">${formatINR(matSub)}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] space-y-1 text-[11px]">
+              <div><strong>Escrow Payment Status:</strong> ${escapeHtml(o.payment_status || 'ESCROW_HELD')} (${escapeHtml(o.payment_reference || 'Verified')})</div>
+              <div><strong>Logistics &amp; E-Way Ref:</strong> ${escapeHtml(sh ? `${sh.shipment_number} / LR ${sh.lr_number || '—'}${sh.eway_bill_number ? ' / E-Way ' + sh.eway_bill_number : ''}` : 'Pending Dispatch')}</div>
+              <div><strong>4-Point QA Report:</strong> ${escapeHtml(inv ? `${inv.report_number || inv.inspection_number} (${inv.status})` : 'Scheduled Prior to Dispatch')}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] space-y-1 font-mono">
+              <div class="flex justify-between"><span>Freight Charges:</span><span>${formatINR(ship)}</span></div>
+              <div class="flex justify-between"><span>${o.gst_mode === 'CGST_SGST_5' ? `CGST (2.5%) + SGST (2.5%):` : `IGST (5%):`}</span><span>${formatINR(gstTotal)}</span></div>
+              ${o.sample_credit_applied_inr ? `<div class="flex justify-between text-[#1F513A]"><span>Sample Fee Adjusted:</span><span>-${formatINR(o.sample_credit_applied_inr)}</span></div>` : ''}
+              <div class="pt-1.5 border-t border-[#D5CFC2] flex justify-between font-bold text-sm text-[#14181F]"><span>Grand Total (INR):</span><span>${formatINR(o.grand_total_inr || o.total_amount)}</span></div>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2 no-print">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">Close</button>
+            <button type="button" data-action="print-gst-invoice" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">🖨️ Download / Print PDF Invoice</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function openReviewModal(orderId) {
+      const o = (DB.orders || []).find(x => x.id === orderId) || null;
+      if (!o) return;
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Verified Post-Delivery Evaluation</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Rate &amp; Review Order ${escapeHtml(o.order_number)}</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <form id="kb-review-form" data-order-id="${o.id}" class="space-y-3.5 text-xs">
+          <div class="grid grid-cols-3 gap-3">
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Fabric Quality (1-5)</label>
+              <select id="rev-qual-input" class="kb-input">${[5,4,3,2,1].map(n => `<option value="${n}">${n} ★</option>`).join('')}</select>
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Delivery SLA (1-5)</label>
+              <select id="rev-del-input" class="kb-input">${[5,4,3,2,1].map(n => `<option value="${n}">${n} ★</option>`).join('')}</select>
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">GSM/Shade Spec (1-5)</label>
+              <select id="rev-spec-input" class="kb-input">${[5,4,3,2,1].map(n => `<option value="${n}">${n} ★</option>`).join('')}</select>
+            </div>
+          </div>
+          <div>
+            <label class="block font-bold text-[#2C3238] mb-1">Verified Quality &amp; Packing Review *</label>
+            <textarea id="rev-comment-input" rows="3" required minlength="10" placeholder="Describe fabric GSM consistency, Delta-E shade matching, and roll packaging..." class="kb-input"></textarea>
+          </div>
+          <div class="flex justify-end gap-2.5 pt-2">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">Submit Verified Review &rarr;</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function openUploadDocModal() {
+      openModal(`
+        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
+          <div>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Encrypted Cloud Compliance Vault</span>
+            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Upload Trade / KYC / Lab Document</h2>
+          </div>
+          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
+        </div>
+        <form id="kb-upload-doc-form" class="space-y-3.5 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Document Title *</label>
+              <input id="up-doc-title" type="text" required placeholder="e.g. OEKO-TEX Scope Certificate 2026" class="kb-input" />
+            </div>
+            <div>
+              <label class="block font-bold text-[#2C3238] mb-1">Category</label>
+              <select id="up-doc-cat" class="kb-input">
+                <option value="COMPLIANCE_DOC">Compliance / Certificate</option>
+                <option value="QA_REPORT">Lab / 4-Point QA Report</option>
+                <option value="POD_DOC">Delivery POD / LR Scan</option>
+                <option value="KYC_DOC">GST / Enterprise KYC</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block font-bold text-[#2C3238] mb-1">Select PDF / Image / CSV File (Max 4 MB) *</label>
+            <input id="up-doc-file" type="file" required accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.txt" class="kb-input" />
+          </div>
+          <div class="flex justify-end gap-2.5 pt-2">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">Encrypt &amp; Upload Document &rarr;</button>
           </div>
         </form>
       `);
@@ -6884,19 +7526,22 @@
         </div>
         <div class="space-y-4 text-xs">
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">Location</span><strong>${escapeHtml(org.city || s.city || 'India')}${(org.state || s.state) ? `, ${escapeHtml(org.state || s.state)}` : ''}</strong></div>
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">GSTIN</span><strong class="font-mono">${escapeHtml(org.gstin || s.gst_number || 'Pending')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">Hub Location</span><strong>${escapeHtml(org.city || s.city || 'India')}${(org.state || s.state) ? `, ${escapeHtml(org.state || s.state)}` : ''}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">KYC / GST Shield</span><strong class="text-[#1F513A]">${(ACTIVE_USER && ACTIVE_USER.role === 'ADMIN') ? escapeHtml(org.gstin || s.gst_number || 'Pending') : 'GST &amp; KYC Verified (Masked)'}</strong></div>
             <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">QA Pass / SLA</span><strong>${org.quality_pass_pct || 95}% • ${org.on_time_delivery_pct || 94}%</strong></div>
             <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[#78736A] block">Verification</span>${renderVerificationBadge(org.verification_status || s.verification_status || 'Submitted')}</div>
+          </div>
+          <div class="p-3 rounded-xl bg-[#EAF2EE] border border-[#C4D9CE] text-[#1F513A] font-medium">
+            🛡️ Direct contact details &amp; legal GSTIN are masked to protect Kapda Bazaar 100% Escrow Trade Compliance.
           </div>
           <div class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]">
             <div class="font-bold text-[#14181F] mb-1">Installed Mill Machinery &amp; QA Infrastructure</div>
             <p class="text-[#4A4E54]">${escapeHtml(mfg.machinery_details || s.machinery_summary || 'Mill machinery details not updated yet.')}</p>
           </div>
           <div class="flex justify-end gap-2">
-            ${resolvedOrgId ? `<button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(resolvedOrgId)}" data-context-type="SUPPLIER" data-context-id="${escapeHtml(cleanName)}" class="px-4 py-2 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">Message Mill</button>` : ''}
+            ${resolvedOrgId ? `<button type="button" data-action="open-message-modal" data-recipient-org="${escapeHtml(resolvedOrgId)}" data-context-type="SUPPLIER" data-context-id="${escapeHtml(cleanName)}" class="px-4 py-2 rounded-lg border border-[#D5CFC2] text-xs font-semibold text-[#18222F]">Ask Escrow Desk</button>` : ''}
             ${lots.length > 0 ? `
-              <button type="button" data-action="filter-by-supplier" data-supplier-name="${escapeHtml(cleanName)}" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Browse All ${lots.length} Mill Lots &rarr;</button>
+              <button type="button" data-action="filter-by-supplier" data-supplier-name="${escapeHtml(cleanName)}" data-org-id="${escapeHtml(resolvedOrgId)}" class="px-5 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Browse All ${lots.length} Mill Lots &rarr;</button>
             ` : `
               <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg kb-btn-primary text-xs font-semibold">Close Dossier</button>
             `}
@@ -7711,6 +8356,97 @@
           apiRequest('/preferences', { method: 'PATCH', body: { compare_materials_list: STATE.compareProductIds }, silent: true });
         }
         renderApp();
+      } else if (action === 'open-track-order-modal') {
+        openTrackLookupModal();
+      } else if (action === 'open-order-tracker') {
+        e.stopPropagation();
+        openOrderTrackerModal(target.getAttribute('data-order-id'));
+      } else if (action === 'open-pay-advance-modal') {
+        e.stopPropagation();
+        openPayAdvanceModal(target.getAttribute('data-order-id'));
+      } else if (action === 'open-dispatch-modal') {
+        e.stopPropagation();
+        openDispatchModal(target.getAttribute('data-order-id'));
+      } else if (action === 'open-gst-invoice-modal') {
+        e.stopPropagation();
+        openGstInvoiceModal(target.getAttribute('data-order-id'));
+      } else if (action === 'print-gst-invoice') {
+        window.print();
+      } else if (action === 'open-review-modal') {
+        e.stopPropagation();
+        openReviewModal(target.getAttribute('data-order-id'));
+      } else if (action === 'open-upload-doc-modal') {
+        e.stopPropagation();
+        openUploadDocModal();
+      } else if (action === 'download-trade-doc') {
+        if (!requireSignedIn('download trade documents')) return;
+        const docId = target.getAttribute('data-doc-id');
+        if (!docId) return;
+        const res = await apiRequest(`/documents/${encodeURIComponent(docId)}/download`, { method: 'GET' });
+        if (res.ok && res.data && res.data.signed_url) {
+          window.open(res.data.signed_url, '_blank', 'noopener,noreferrer');
+        }
+      } else if (action === 'pay-razorpay-advance') {
+        if (!requireSignedIn('deposit 100% advance escrow')) return;
+        const ordId = target.getAttribute('data-order-id');
+        if (!ordId) return;
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/pay-advance`, {
+          method: 'POST',
+          body: { mode: 'razorpay_order' },
+        });
+        if (!res.ok || !res.data || !res.data.razorpay_order_id) return;
+        if (!window.Razorpay) {
+          await new Promise((resolve, reject) => {
+            const sc = document.createElement('script');
+            sc.src = 'https://checkout.razorpay.com/v1/checkout.js';
+            sc.onload = resolve;
+            sc.onerror = reject;
+            document.head.appendChild(sc);
+          }).catch(() => {});
+        }
+        if (window.Razorpay) {
+          const rz = new window.Razorpay({
+            key: res.data.key_id,
+            amount: res.data.amount_paise,
+            currency: 'INR',
+            name: 'Kapda Bazaar Escrow',
+            description: `100% Advance Escrow for ${res.data.order_number}`,
+            order_id: res.data.razorpay_order_id,
+            handler: async (resp) => {
+              const vRes = await apiRequest(`/orders/${encodeURIComponent(ordId)}/pay-advance`, {
+                method: 'POST',
+                body: {
+                  mode: 'razorpay_verify',
+                  razorpay_order_id: resp.razorpay_order_id,
+                  razorpay_payment_id: resp.razorpay_payment_id,
+                  razorpay_signature: resp.razorpay_signature,
+                },
+              });
+              if (vRes.ok) {
+                closeModal();
+                await bootstrapFromServer({ preservePage: true });
+                showToast('100% Advance Secured', 'Escrow payment verified! Mill production unlocked.', 'success');
+              }
+            },
+          });
+          rz.open();
+        }
+      } else if (action === 'admin-verify-escrow') {
+        if (!requireSignedIn('verify escrow payment')) return;
+        const ordId = target.getAttribute('data-order-id');
+        if (!ordId) return;
+        const res = await apiRequest(`/admin/orders/${encodeURIComponent(ordId)}/verify-escrow`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Escrow Verified', '100% Advance marked ESCROW_HELD. Mill production unlocked!', 'success');
+      } else if (action === 'admin-release-escrow') {
+        if (!requireSignedIn('release escrow payout')) return;
+        const ordId = target.getAttribute('data-order-id');
+        if (!ordId) return;
+        const res = await apiRequest(`/admin/orders/${encodeURIComponent(ordId)}/release-escrow`, { method: 'POST', body: {} });
+        if (!res.ok) return;
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Escrow Released', 'Escrow settlement released to supplying mill.', 'success');
       } else if (action === 'open-rfq-modal') {
         e.stopPropagation();
         openRfqModal(target.getAttribute('data-product-id'));
@@ -7908,7 +8644,8 @@
         if (!res.ok) return;
         STATE.buyerTab = 'orders';
         await bootstrapFromServer({ preservePage: true });
-        showToast('Purchase Order Issued', `Order ${res.data.order?.order_number || ''} created from quotation!`, 'success');
+        showToast('Purchase Order Issued', `Order ${res.data.order?.order_number || ''} created! Deposit 100% Advance into Escrow to begin production.`, 'success');
+        if (res.data.order?.id) openPayAdvanceModal(res.data.order.id);
       } else if (action === 'request-quote-revision') {
         if (!requireSignedIn('request a quote revision')) return;
         const qId = target.getAttribute('data-quote-id');
@@ -7948,7 +8685,8 @@
         if (!res.ok) return;
         STATE.buyerTab = 'orders';
         await bootstrapFromServer({ preservePage: true });
-        showToast('Sample Linked to Bulk Order', `Order ${res.data.order?.order_number || ''} linked to approved sample.`, 'success');
+        showToast('Sample Linked to Bulk Order', `Order ${res.data.order?.order_number || ''} created with sample fee adjusted! Complete 100% advance deposit.`, 'success');
+        if (res.data.order?.id) openPayAdvanceModal(res.data.order.id);
       } else if (action === 'buyer-confirm-delivery') {
         if (!requireSignedIn('confirm delivery')) return;
         const ordId = target.getAttribute('data-order-id');
@@ -8062,7 +8800,18 @@
         const shId = target.getAttribute('data-shipment-id');
         const nextSt = target.getAttribute('data-status') || 'IN_TRANSIT';
         if (!shId) return;
-        const res = await apiRequest(`/shipments/${encodeURIComponent(shId)}/status`, { method: 'PATCH', body: { status: nextSt } });
+        const cp = (document.getElementById(`shp-cp-${shId}`)?.value || '').trim();
+        const note = (document.getElementById(`shp-note-${shId}`)?.value || '').trim();
+        const pod = (document.getElementById(`shp-pod-${shId}`)?.value || '').trim();
+        const res = await apiRequest(`/shipments/${encodeURIComponent(shId)}/status`, {
+          method: 'PATCH',
+          body: {
+            status: nextSt,
+            ...(cp ? { checkpoint: cp } : {}),
+            ...(note ? { note } : {}),
+            ...(pod ? { pod_reference: pod } : {}),
+          },
+        });
         if (!res.ok) return;
         await bootstrapFromServer({ preservePage: true });
         showToast('Shipment Updated', `${res.data.shipment?.shipment_number || shId} -> ${nextSt}`, 'success');
@@ -8543,16 +9292,116 @@
         if (!requireSignedIn('place a bulk order')) return;
         const pid = e.target.getAttribute('data-product-id');
         const qty = Number(document.getElementById('direct-order-qty')?.value || 500);
-        const terms = document.getElementById('direct-order-terms')?.value || '30% Advance';
+        const terms = document.getElementById('direct-order-terms')?.value || '100% Advance Secured in Kapda Bazaar Escrow';
         const addr = document.getElementById('direct-order-addr')?.value || 'Mumbai';
         const res = await apiRequest('/orders', {
           method: 'POST',
           body: { product_id: pid, quantity: qty, payment_terms: terms, delivery_address: addr },
         });
         if (!res.ok) return;
+        STATE.buyerTab = 'orders';
+        if (ACTIVE_USER?.role === 'BUYER') STATE.currentPage = 'buyer-dashboard';
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Order Created — Advance Required', `Order ${res.data.order?.order_number || ''} created. Deposit 100% Advance in Escrow now.`, 'success');
+        if (res.data.order?.id) openPayAdvanceModal(res.data.order.id);
+      } else if (e.target.id === 'kb-track-lookup-form') {
+        e.preventDefault();
+        const q = (document.getElementById('track-lookup-input')?.value || '').trim();
+        if (!q) return;
+        if (!requireSignedIn('track encrypted B2B orders')) return;
+        const res = await apiRequest(`/orders/track?q=${encodeURIComponent(q)}`, { method: 'GET' });
+        if (!res.ok || !res.data) return;
+        openOrderTrackerModal(res.data);
+      } else if (e.target.id === 'kb-pay-advance-form') {
+        e.preventDefault();
+        if (!requireSignedIn('submit advance escrow payment')) return;
+        const ordId = e.target.getAttribute('data-order-id');
+        const channel = document.getElementById('escrow-channel-input')?.value || 'RTGS / NEFT';
+        const utr = (document.getElementById('escrow-utr-input')?.value || '').trim().toUpperCase();
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/pay-advance`, {
+          method: 'POST',
+          body: { mode: 'utr_transfer', payment_channel: channel, payment_reference: utr },
+        });
+        if (!res.ok) return;
         closeModal();
         await bootstrapFromServer({ preservePage: true });
-        showToast('Bulk Order Placed', `Purchase Order ${res.data.order?.order_number || ''} issued!`, 'success');
+        showToast('100% Advance Reference Submitted', `UTR ${utr} queued for Escrow settlement confirmation.`, 'success');
+      } else if (e.target.id === 'kb-dispatch-handover-form') {
+        e.preventDefault();
+        if (!requireSignedIn('dispatch mill shipments')) return;
+        const ordId = e.target.getAttribute('data-order-id');
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/dispatch`, {
+          method: 'POST',
+          body: {
+            carrier: document.getElementById('disp-carrier-input')?.value,
+            lr_number: document.getElementById('disp-lr-input')?.value,
+            vehicle_number: document.getElementById('disp-vehicle-input')?.value,
+            eway_bill_number: document.getElementById('disp-eway-input')?.value,
+            rolls_count: Number(document.getElementById('disp-rolls-input')?.value || 10),
+            net_weight_kg: Number(document.getElementById('disp-wt-input')?.value || 500),
+            estimated_days: Number(document.getElementById('disp-eta-days-input')?.value || 4),
+          },
+        });
+        if (!res.ok) return;
+        closeModal();
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Shipment Created & Dispatched', `Created ${res.data.shipment?.shipment_number || 'Shipment'} (LR: ${res.data.shipment?.lr_number || ''})!`, 'success');
+      } else if (e.target.id === 'kb-review-form') {
+        e.preventDefault();
+        if (!requireSignedIn('submit a verified mill review')) return;
+        const ordId = e.target.getAttribute('data-order-id');
+        const comment = (document.getElementById('rev-comment-input')?.value || '').trim();
+        const leak = checkClientContactLeak(comment);
+        if (leak) {
+          showToast('Contact Firewall Blocked', leak, 'warn');
+          return;
+        }
+        const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/review`, {
+          method: 'POST',
+          body: {
+            quality_rating: Number(document.getElementById('rev-qual-input')?.value || 5),
+            delivery_rating: Number(document.getElementById('rev-del-input')?.value || 5),
+            spec_accuracy_rating: Number(document.getElementById('rev-spec-input')?.value || 5),
+            comment,
+          },
+        });
+        if (!res.ok) return;
+        closeModal();
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Verified Review Published', 'Your quality & delivery rating has been saved.', 'success');
+      } else if (e.target.id === 'kb-upload-doc-form') {
+        e.preventDefault();
+        if (!requireSignedIn('upload trade documents')) return;
+        const fileInp = document.getElementById('up-doc-file');
+        const file = fileInp && fileInp.files && fileInp.files[0];
+        if (!file) {
+          showToast('File Required', 'Select a PDF, image, or CSV file first.', 'warn');
+          return;
+        }
+        if (file.size > 4 * 1024 * 1024) {
+          showToast('File Too Large', 'Maximum file size is 4 MB.', 'warn');
+          return;
+        }
+        const dataUrl = await new Promise((resolve, reject) => {
+          const rd = new FileReader();
+          rd.onload = () => resolve(String(rd.result || ''));
+          rd.onerror = () => reject(new Error('Read failed'));
+          rd.readAsDataURL(file);
+        });
+        const res = await apiRequest('/documents/upload', {
+          method: 'POST',
+          body: {
+            doc_title: document.getElementById('up-doc-title')?.value || file.name,
+            file_name: file.name,
+            mime_type: file.type || 'application/pdf',
+            doc_category: document.getElementById('up-doc-cat')?.value || 'COMPLIANCE_DOC',
+            content_base64: dataUrl,
+          },
+        });
+        if (!res.ok) return;
+        closeModal();
+        await bootstrapFromServer({ preservePage: true });
+        showToast('Document Encrypted & Uploaded', `${file.name} saved to private compliance storage.`, 'success');
       } else if (e.target.id === 'kb-message-form') {
         e.preventDefault();
         if (!requireSignedIn('send trade messages')) return;
@@ -8562,6 +9411,11 @@
         const ctxId = e.target.getAttribute('data-context-id') || 'TRADE-INQUIRY';
         const subj = document.getElementById('msg-subject-input')?.value || 'Trade Message';
         const body = document.getElementById('msg-body-input')?.value || '';
+        const leak = checkClientContactLeak(`${subj} ${body}`);
+        if (leak) {
+          showToast('Off-Platform Contact Blocked', leak, 'warn');
+          return;
+        }
         const res = await apiRequest('/messages', {
           method: 'POST',
           body: { recipient_org_id: recOrg, thread_context_type: ctxType, thread_context_id: ctxId, subject: subj, body },
@@ -8569,7 +9423,7 @@
         if (!res.ok) return;
         closeModal();
         await bootstrapFromServer({ preservePage: true });
-        showToast('Message Sent', `Sent message regarding ${ctxId}.`, 'success');
+        showToast('Moderated Message Sent', `Sent Escrow Desk message regarding ${ctxId}.`, 'success');
       } else if (e.target.id === 'kb-dispute-form') {
         e.preventDefault();
         if (!requireSignedIn('escalate a dispute')) return;

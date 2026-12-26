@@ -6,11 +6,14 @@ import { fileURLToPath } from 'node:url';
 import {
   calculateLandedCost,
   checkOrderStagePermission,
+  containsOffPlatformContact,
   evaluateSupplierMatching,
   forecastDemand,
   predictDeadstockRisk,
   sanitizeProductForActor,
+  tradeHandleForOrg,
 } from '../server/domain.mjs';
+import { executeAuthenticatedMutation } from '../server/backend-service.mjs';
 import { createApiRouter } from '../server/router.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -141,9 +144,15 @@ test('live API health and unauthenticated bootstrap enforce database connectivit
   for (const org of boot.data.db.organizations) {
     assert.equal(org.primary_role, 'SELLER');
     assert.equal('pan' in org, false);
+    assert.equal('gstin' in org, false);
+    assert.equal('website' in org, false);
     assert.equal('address' in org, false);
     assert.equal('street_address' in org, false);
+    assert.equal(org.identity_masked, true);
+    assert.ok(org.org_name.startsWith('Verified Mill #KB-M'));
   }
+  const maskedProd = boot.data.db.products[0];
+  assert.ok(String(maskedProd.supplier_name || '').startsWith('Verified Mill #KB-M'));
 });
 
 test('live Auth, RBAC, AI endpoints, and cross-session Postgres persistence work end-to-end', async () => {
@@ -166,6 +175,29 @@ test('live Auth, RBAC, AI endpoints, and cross-session Postgres persistence work
   assert.equal(buyerBoot.data.user.role, 'BUYER');
   assert.deepEqual(buyerBoot.data.db.inventory, []);
   assert.deepEqual(buyerBoot.data.db.audit_logs, []);
+  for (const sellerOrg of buyerBoot.data.db.organizations.filter((o) => o.primary_role === 'SELLER')) {
+    assert.equal('gstin' in sellerOrg, false);
+    assert.equal(sellerOrg.identity_masked, true);
+  }
+
+  // Live Anti-Circumvention Contact Firewall on /api/messages
+  for (const forbiddenBody of [
+    'Call me on +91 9876543210 for direct rate',
+    'Email me at buyer@example.com for quote',
+    'Ping on WhatsApp for offline deal',
+    'Check our site https://mytextilemill.com/rates',
+    'My GSTIN is 27AAACZ1234F1Z2 look it up',
+  ]) {
+    const blk = await callApi(
+      handleApi,
+      'POST',
+      '/messages',
+      { recipient_org_id: 'org-seller-1', subject: 'Spec Check', body: forbiddenBody },
+      buyerLogin.cookie,
+    );
+    assert.equal(blk.status, 400);
+    assert.equal(blk.data.error_code, 'OFF_PLATFORM_CONTACT_BLOCKED');
+  }
 
   // Buyer RBAC checks
   const buyerCreateProd = await callApi(
@@ -361,4 +393,172 @@ test('new AI Copilot, NL Parser, Image Analysis, Spec Extractor, and Negotiation
   assert.equal(negHi.status, 200);
   assert.equal(negHi.data.ok, true);
   assert.ok(negHi.data.draft.length > 40);
+
+  const payCfg = await callApi(handleApi, 'GET', '/payments/config');
+  assert.equal(payCfg.status, 200);
+  assert.equal(payCfg.data.payment_model, '100% Advance Escrow');
+});
+
+test('100% advance escrow, contact shield, auto-shipment dispatch, tracking & verified review E2E lifecycle', async () => {
+  assert.equal(containsOffPlatformContact('Need 180 GSM order ORD-2026-9001 by Friday').blocked, false);
+  assert.equal(containsOffPlatformContact('Message me on WhatsApp 9876543210').blocked, true);
+  assert.ok(tradeHandleForOrg('org-seller-1', 'SELLER', 'Surat').startsWith('Verified Mill #KB-M01'));
+
+  const tables = {
+    organizations: [
+      { id: 'org-buyer-1', org_name: 'Buyer Co', primary_role: 'BUYER', city: 'Mumbai', state: 'Maharashtra', rating: 4.7 },
+      { id: 'org-seller-1', org_name: 'Secret Mill Ltd', primary_role: 'SELLER', city: 'Surat', state: 'Gujarat', rating: 4.8 },
+    ],
+    products: [
+      {
+        id: 'prod-01',
+        product_code: 'KB-01',
+        product_name: '180 GSM Single Jersey',
+        seller_org_id: 'org-seller-1',
+        supplier_name: 'Secret Mill Ltd',
+        price_per_unit: 240,
+        moq_qty: 500,
+        moq_unit: 'kg',
+      },
+    ],
+    orders: [],
+    batches: [],
+    lots: [],
+    inspections: [],
+    shipments: [],
+    order_reviews: [],
+    messages: [],
+  };
+
+  const repo = {
+    async loadRawSnapshot() {
+      return tables;
+    },
+    async getById(table, id) {
+      return (tables[table] || []).find((x) => x.id === id) || null;
+    },
+    async insertRow(table, row) {
+      if (!tables[table]) tables[table] = [];
+      tables[table].push(row);
+      return row;
+    },
+    async updateRow(table, id, patch) {
+      const idx = (tables[table] || []).findIndex((x) => x.id === id);
+      if (idx < 0) return null;
+      tables[table][idx] = { ...tables[table][idx], ...patch };
+      return tables[table][idx];
+    },
+  };
+
+  const buyer = { id: 'u-b1', role: 'BUYER', organization_id: 'org-buyer-1', city: 'Mumbai', state: 'Maharashtra', full_name: 'Buyer Officer' };
+  const seller = { id: 'u-s1', role: 'SELLER', organization_id: 'org-seller-1', city: 'Surat', state: 'Gujarat', full_name: 'Seller Officer' };
+  const admin = { id: 'u-a1', role: 'ADMIN', organization_id: 'org-admin-1', full_name: 'Admin Gov' };
+  const logistics = { id: 'u-l1', role: 'LOGISTICS', organization_id: 'org-logistics-1', full_name: 'Logistics Desk' };
+  const noop = async () => {};
+
+  // 1. Place Order -> 100% Advance Pending + IGST (Maharashtra vs Gujarat)
+  const ordRes = await executeAuthenticatedMutation({
+    repo, actor: buyer, method: 'POST', path: '/orders',
+    body: { product_id: 'prod-01', quantity: 1000, delivery_address: 'MIDC, Mumbai, Maharashtra' },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(ordRes.status, 201);
+  const ord = ordRes.body.order;
+  assert.equal(ord.payment_status, 'PENDING_ADVANCE');
+  assert.equal(ord.order_stage, 'Awaiting 100% Advance Payment');
+  assert.equal(ord.gst_mode, 'IGST_5');
+
+  // 2. Seller blocked before Escrow settles
+  const lockedProd = await executeAuthenticatedMutation({
+    repo, actor: seller, method: 'PATCH', path: `/orders/${ord.id}/stage`,
+    body: { order_stage: 'Production Started' }, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(lockedProd.status, 403);
+  assert.equal(lockedProd.body.error_code, 'ESCROW_PAYMENT_REQUIRED');
+
+  // 3. Buyer submits UTR + Admin verifies Escrow
+  const utrRes = await executeAuthenticatedMutation({
+    repo, actor: buyer, method: 'POST', path: `/orders/${ord.id}/pay-advance`,
+    body: { mode: 'utr_transfer', payment_channel: 'RTGS', payment_reference: 'HDFC526198204112' },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(utrRes.status, 200);
+  assert.equal(utrRes.body.order.payment_status, 'UTR_SUBMITTED');
+
+  const verRes = await executeAuthenticatedMutation({
+    repo, actor: admin, method: 'POST', path: `/admin/orders/${ord.id}/verify-escrow`,
+    body: {}, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(verRes.status, 200);
+  assert.equal(verRes.body.order.payment_status, 'ESCROW_HELD');
+  assert.equal(verRes.body.order.order_stage, 'Production Pending');
+
+  // 4. Seller starts production -> auto-creates Batch, Lot & 4-Point Inspection
+  const prodRes = await executeAuthenticatedMutation({
+    repo, actor: seller, method: 'PATCH', path: `/orders/${ord.id}/stage`,
+    body: { order_stage: 'Production Started' }, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(prodRes.status, 200);
+  assert.equal(tables.batches.length, 1);
+  assert.equal(tables.lots.length, 1);
+  assert.equal(tables.inspections.length, 1);
+
+  // 5. Seller dispatch auto-creates Shipment (requires E-Way Bill >= 50k)
+  const noEway = await executeAuthenticatedMutation({
+    repo, actor: seller, method: 'POST', path: `/orders/${ord.id}/dispatch`,
+    body: { lr_number: 'LR-9001', vehicle_number: 'GJ05AB1234' }, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(noEway.status, 400);
+
+  const dispRes = await executeAuthenticatedMutation({
+    repo, actor: seller, method: 'POST', path: `/orders/${ord.id}/dispatch`,
+    body: { lr_number: 'LR-9001', vehicle_number: 'GJ05AB1234', eway_bill_number: '141009887766', estimated_days: 3 },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(dispRes.status, 201);
+  assert.equal(tables.shipments.length, 1);
+  const shpId = dispRes.body.shipment.id;
+
+  // 6. Logistics custom city checkpoint & Buyer Track Order lookup
+  const hubRes = await executeAuthenticatedMutation({
+    repo, actor: logistics, method: 'PATCH', path: `/shipments/${shpId}/status`,
+    body: { status: 'IN_TRANSIT', checkpoint: 'Vapi Checkpost', note: 'Crossed Gujarat corridor on schedule' },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(hubRes.status, 200);
+  assert.ok(hubRes.body.shipment.current_location.includes('Vapi Checkpost'));
+
+  const trkRes = await executeAuthenticatedMutation({
+    repo, actor: buyer, method: 'GET', path: `/orders/track?q=${ord.order_number}`,
+    body: {}, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(trkRes.status, 200);
+  assert.equal(trkRes.body.shipment.lr_number, 'LR-9001');
+  assert.ok(trkRes.body.shipment.events.some((e) => e.checkpoint === 'Vapi Checkpost'));
+
+  // 7. Logistics marks DELIVERED, Buyer confirms Completed, submits Verified Review, Admin releases Escrow
+  await executeAuthenticatedMutation({
+    repo, actor: logistics, method: 'PATCH', path: `/shipments/${shpId}/status`,
+    body: { status: 'DELIVERED', checkpoint: 'Mumbai Warehouse', pod_reference: 'POD-MUM-77' },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  await executeAuthenticatedMutation({
+    repo, actor: buyer, method: 'PATCH', path: `/orders/${ord.id}/stage`,
+    body: { order_stage: 'Completed' }, writeAudit: noop, notifyOrg: noop,
+  });
+
+  const revRes = await executeAuthenticatedMutation({
+    repo, actor: buyer, method: 'POST', path: `/orders/${ord.id}/review`,
+    body: { quality_rating: 5, delivery_rating: 5, spec_accuracy_rating: 4, comment: 'Consistent GSM and zero Delta-E shade variation across rolls.' },
+    writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(revRes.status, 201);
+  assert.equal(tables.order_reviews.length, 1);
+
+  const relRes = await executeAuthenticatedMutation({
+    repo, actor: admin, method: 'POST', path: `/admin/orders/${ord.id}/release-escrow`,
+    body: {}, writeAudit: noop, notifyOrg: noop,
+  });
+  assert.equal(relRes.status, 200);
+  assert.equal(relRes.body.order.payment_status, 'ESCROW_RELEASED');
 });

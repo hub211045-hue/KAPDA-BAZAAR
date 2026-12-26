@@ -100,6 +100,8 @@ export function createApiRouter(service = createKapdaService({ useEdgeFallback: 
         result = await service.changePassword(accessToken, refreshToken, body);
       } else if (method === 'GET' && path === '/products') {
         result = await service.getProducts(url.searchParams, accessToken, refreshToken);
+      } else if (method === 'GET' && path === '/payments/config') {
+        result = await service.paymentConfig();
       } else if (method === 'POST' && path === '/ai/match') {
         result = await service.aiMatch(body);
       } else if (method === 'GET' && path === '/ai/status') {
@@ -123,7 +125,7 @@ export function createApiRouter(service = createKapdaService({ useEdgeFallback: 
       } else if (method === 'POST' && path === '/contact') {
         result = await service.contactInquiry(body);
       } else {
-        result = await service.mutate(accessToken, refreshToken, method, path, body);
+        result = await service.mutate(accessToken, refreshToken, method, path + (url.search || ''), body);
         if (method === 'POST' && path.includes('orders')) {
           emitMetric('orders.created', 1, { outcome: result.status < 300 ? 'success' : 'error' });
         } else if (method === 'POST' && path.startsWith('/rfqs')) {
