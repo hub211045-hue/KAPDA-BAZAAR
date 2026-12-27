@@ -88,10 +88,11 @@
     .scrollbar-thin::-webkit-scrollbar-thumb { background: #C8C2B6; border-radius: 3px; }
     .fade-in { animation: fadeIn 0.16s cubic-bezier(0.16, 1, 0.3, 1); }
     @media print {
-      header, footer, #toast-root { display: none !important; }
+      header, footer, #kb-toast-container { display: none !important; }
       body { background: #ffffff !important; }
-      #modal-root { position: static !important; background: #ffffff !important; padding: 0 !important; }
-      #modal-panel { box-shadow: none !important; border: none !important; max-height: none !important; overflow: visible !important; }
+      body:has(#kb-modal-backdrop:not(.hidden)) main { display: none !important; }
+      #kb-modal-backdrop { position: static !important; background: #ffffff !important; padding: 0 !important; }
+      #kb-modal-content { box-shadow: none !important; border: none !important; max-height: none !important; overflow: visible !important; width: 100% !important; max-width: 100% !important; }
       .no-print { display: none !important; }
     }
     @keyframes fadeIn {
@@ -151,13 +152,13 @@
     }
   </style>
 </head>
-<body class="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
+<body class="min-h-screen flex flex-col bg-[#F6F4EF] text-[#1C1917]">
   <!-- Notification Toast Container -->
   <div id="kb-toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none"></div>
 
   <!-- Universal Modal Container -->
-  <div id="kb-modal-backdrop" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-    <div id="kb-modal-content" class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-4xl w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto"></div>
+  <div id="kb-modal-backdrop" class="hidden fixed inset-0 z-50 bg-[#1C1712]/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div id="kb-modal-content" class="bg-white rounded-2xl shadow-2xl border border-[#E2DDD3] max-w-4xl w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto"></div>
   </div>
 
   <!-- Clean, Responsive Enterprise Main Navigation Header -->
@@ -193,8 +194,8 @@
           <span class="whitespace-nowrap">AI Sourcing</span>
         </button>
         <button type="button" data-action="nav-page" data-page="compare-materials" class="kb-nav-link px-2.5 py-1.5 rounded-md hover:text-[#14181F] hover:bg-[#EDE9E0]/70 transition whitespace-nowrap">Compare Materials</button>
-        <button type="button" data-action="open-track-order-modal" class="kb-nav-link px-2.5 py-1.5 rounded-md hover:text-[#14181F] hover:bg-[#EDE9E0]/70 transition inline-flex items-center gap-1 whitespace-nowrap">
-          <span class="text-[#7A5C38]">●</span>
+        <button type="button" data-action="nav-page" data-page="track-order" class="kb-nav-link px-2.5 py-1.5 rounded-md hover:text-[#14181F] hover:bg-[#EDE9E0]/70 transition inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span class="w-1.5 h-1.5 rounded-full bg-[#9A5B25]"></span>
           <span>Track Order</span>
         </button>
       </nav>
@@ -202,10 +203,10 @@
       <!-- Right: Session-Aware Auth / Profile Area -->
       <div class="flex items-center gap-2 shrink-0">
         <div id="header-auth-controls" class="hidden sm:flex items-center gap-2 shrink-0 whitespace-nowrap relative"></div>
-        <button type="button" data-action="nav-page" data-page="login" class="sm:hidden px-3 py-1.5 rounded-lg kb-btn-primary text-xs font-semibold">Sign In</button>
+        <button type="button" id="mobile-header-auth-btn" data-action="nav-page" data-page="login" class="sm:hidden px-3 py-1.5 rounded-lg kb-btn-primary text-xs font-semibold whitespace-nowrap">Sign In</button>
 
         <!-- Hamburger Menu Button (Shown on tablets & phones < 1024px) -->
-        <button type="button" data-action="toggle-mobile-nav" class="lg:hidden p-2 rounded-lg border border-[#D8D2C7] text-[#18222F] hover:bg-[#EDE9E0] transition shrink-0" aria-label="Toggle Menu">
+        <button type="button" data-action="toggle-mobile-nav" class="lg:hidden p-2 rounded-lg border border-[#D8D2C7] text-[#231E19] hover:bg-[#EDE9E0] transition shrink-0" aria-label="Toggle Menu">
           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
         </button>
       </div>
@@ -213,14 +214,14 @@
 
     <!-- Responsive Mobile & Tablet Navigation Drawer -->
     <div id="mobile-nav-drawer" class="hidden lg:hidden border-t border-[#E4DFD4] bg-[#FAF8F5] px-4 py-4 space-y-3 shadow-xl">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm font-medium text-[#18222F]">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-sm font-medium text-[#231E19]">
         <button type="button" data-action="nav-page" data-page="home" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Home</button>
         <button type="button" data-action="nav-page" data-page="explore" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Explore Products</button>
         <button type="button" data-action="nav-page" data-page="categories" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Categories</button>
         <button type="button" data-action="nav-page" data-page="suppliers" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Supplier Directory</button>
-        <button type="button" data-action="nav-page" data-page="ai-sourcing" class="text-left px-3.5 py-2.5 rounded-lg bg-[#EFECE4] text-[#18222F] font-semibold border border-[#D8D1C2] whitespace-nowrap">AI Sourcing</button>
+        <button type="button" data-action="nav-page" data-page="ai-sourcing" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] font-semibold text-[#9A5B25] whitespace-nowrap">✦ AI Sourcing</button>
         <button type="button" data-action="nav-page" data-page="compare-materials" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] whitespace-nowrap">Compare Materials</button>
-        <button type="button" data-action="open-track-order-modal" class="text-left px-3.5 py-2.5 rounded-lg hover:bg-[#EDE9E0] font-semibold text-[#7A5C38] whitespace-nowrap">📍 Track Order</button>
+        <button type="button" data-action="nav-page" data-page="track-order" class="text-left px-3.5 py-2.5 rounded-lg bg-[#F3EDE2] hover:bg-[#EAE1D0] border border-[#DFD5C5] font-semibold text-[#9A5B25] whitespace-nowrap inline-flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-[#9A5B25]"></span><span>Track Order</span></button>
       </div>
       <div id="mobile-nav-auth-area" class="pt-3 border-t border-[#E4DFD4]"></div>
     </div>
@@ -230,12 +231,12 @@
   <main id="app-viewport" class="flex-1 w-full"></main>
 
   <!-- Concise, Production-Grade Enterprise Footer (Zero Developer/Demo Clutter) -->
-  <footer id="public-footer" class="bg-slate-900 text-slate-300 border-t border-slate-800 mt-auto">
+  <footer id="public-footer" class="bg-[#1B1713] text-[#D6CFC3] border-t border-[#2E2720] mt-auto">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 py-10">
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-8">
         <div class="lg:col-span-2">
           <div class="flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-lg bg-[#18222F] border border-[#2C3A4B] text-[#C8A97E] flex items-center justify-center shrink-0">
+            <div class="w-8 h-8 rounded-lg bg-[#2A221B] border border-[#3E3329] text-[#C8A97E] flex items-center justify-center shrink-0">
               <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 2L2 7l10 5 10-5-10-5z"/>
                 <path d="M2 12l10 5 10-5"/>
@@ -1440,14 +1441,14 @@
       const container = document.getElementById('kb-toast-container');
       if (!container) return;
       const colors = {
-        success: 'border-emerald-500 bg-slate-900 text-white',
-        error: 'border-rose-500 bg-slate-900 text-white',
-        warn: 'border-amber-500 bg-slate-900 text-white',
-        info: 'border-blue-500 bg-slate-900 text-white'
+        success: 'border-[#2E7D5B] bg-[#231E19] text-[#FAF8F5]',
+        error: 'border-rose-500 bg-[#231E19] text-[#FAF8F5]',
+        warn: 'border-[#D97706] bg-[#231E19] text-[#FAF8F5]',
+        info: 'border-[#C8A97E] bg-[#231E19] text-[#FAF8F5]'
       };
       const el = document.createElement('div');
       el.className = `pointer-events-auto border-l-4 rounded-xl p-3.5 shadow-xl text-xs transition-all duration-200 ${colors[type] || colors.info}`;
-      el.innerHTML = `<div class="font-bold">${escapeHtml(title)}</div><div class="text-slate-300 mt-0.5">${escapeHtml(message)}</div>`;
+      el.innerHTML = `<div class="font-bold">${escapeHtml(title)}</div><div class="text-[#D6CFC3] mt-0.5">${escapeHtml(message)}</div>`;
       container.appendChild(el);
       setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 3600);
     }
@@ -1481,17 +1482,25 @@
     function renderHeaderAuth() {
       const box = document.getElementById('header-auth-controls');
       const mobileAuthBox = document.getElementById('mobile-nav-auth-area');
+      const mobileQuickBtn = document.getElementById('mobile-header-auth-btn');
       const activePage = STATE.currentPage || 'home';
 
       document.querySelectorAll('header nav button[data-page]').forEach(b => {
         const pg = b.getAttribute('data-page');
+        const isActive = pg === activePage;
         if (pg === 'ai-sourcing') {
-          b.className = pg === activePage
-            ? 'kb-nav-link px-3 py-1.5 rounded-md bg-[#18222F] border border-[#18222F] text-white font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap'
-            : 'kb-nav-link px-3 py-1.5 rounded-md bg-[#EFECE4] border border-[#D8D1C2] text-[#18222F] font-semibold hover:bg-[#E5E0D4] transition inline-flex items-center gap-1.5 whitespace-nowrap';
+          b.className = isActive
+            ? 'kb-nav-link px-3 py-1.5 rounded-md bg-[#231E19] text-white font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap'
+            : 'kb-nav-link px-2.5 py-1.5 rounded-md text-[#9A5B25] hover:text-[#1C1917] hover:bg-[#EDE9E0]/70 font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap';
           return;
         }
-        if (pg === activePage) {
+        if (pg === 'track-order') {
+          b.className = isActive
+            ? 'kb-nav-link px-3 py-1.5 rounded-md bg-[#231E19] text-[#FAF8F5] font-semibold transition inline-flex items-center gap-1.5 whitespace-nowrap'
+            : 'kb-nav-link px-2.5 py-1.5 rounded-md text-[#4A4E54] hover:text-[#14181F] hover:bg-[#EDE9E0]/70 font-medium transition inline-flex items-center gap-1.5 whitespace-nowrap';
+          return;
+        }
+        if (isActive) {
           b.className = 'kb-nav-link px-2.5 py-1.5 rounded-md text-[#14181F] bg-[#E8E4DA] font-semibold transition whitespace-nowrap';
         } else {
           b.className = 'kb-nav-link px-2.5 py-1.5 rounded-md text-[#4A4E54] hover:text-[#14181F] hover:bg-[#EDE9E0]/70 font-medium transition whitespace-nowrap';
@@ -1502,6 +1511,13 @@
 
       // STATE 1: LOGGED-OUT VISITOR (ACTIVE_USER === null)
       if (!ACTIVE_USER) {
+        if (mobileQuickBtn) {
+          mobileQuickBtn.setAttribute('data-action', 'nav-page');
+          mobileQuickBtn.setAttribute('data-page', 'login');
+          mobileQuickBtn.removeAttribute('data-target');
+          mobileQuickBtn.className = 'sm:hidden px-3 py-1.5 rounded-lg kb-btn-primary text-xs font-semibold whitespace-nowrap';
+          mobileQuickBtn.textContent = 'Sign In';
+        }
         box.innerHTML = `
           <button type="button" data-action="nav-page" data-page="login" class="kb-nav-link px-3 py-1.5 rounded-lg text-[13px] font-semibold text-[#18222F] hover:bg-[#EDE9E0] transition whitespace-nowrap">
             Sign In
@@ -1543,6 +1559,14 @@
       const rMeta = roleDisplayMap[ACTIVE_USER.role] || roleDisplayMap.BUYER;
       const isMenuOpen = Boolean(STATE.profileMenuOpen || STATE.profileDropdownOpen);
       const onDashboard = activePage.endsWith('-dashboard');
+
+      if (mobileQuickBtn) {
+        mobileQuickBtn.setAttribute('data-action', 'profile-menu-nav');
+        mobileQuickBtn.setAttribute('data-target', 'dashboard');
+        mobileQuickBtn.removeAttribute('data-page');
+        mobileQuickBtn.className = 'sm:hidden px-2.5 py-1.5 rounded-lg bg-[#231E19] text-[#FAF8F5] text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap';
+        mobileQuickBtn.innerHTML = `<span class="w-4 h-4 rounded bg-[#9A5B25] text-white text-[9.5px] font-bold inline-flex items-center justify-center">${escapeHtml(initials)}</span><span>Workspace</span>`;
+      }
 
       box.innerHTML = `
         <div id="kb-profile-dropdown-wrapper" class="relative">
@@ -1828,13 +1852,13 @@
       return `
         <div class="fade-in">
           <!-- 1. PREMIUM ENTERPRISE HERO WITH STUDIO TEXTILE SHOWCASE VISUAL -->
-          <section class="relative overflow-hidden bg-slate-950 text-white py-12 lg:py-16 border-b border-slate-800">
+          <section class="relative overflow-hidden bg-[#1E1915] text-white py-12 lg:py-16 border-b border-[#342B23]">
             <div class="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-[#8C5E35]/15 via-[#11161D] to-[#11161D] pointer-events-none"></div>
 
             <div class="relative max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
               <div class="lg:col-span-6 space-y-5">
-                <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-500/15 border border-blue-400/30 text-xs text-blue-300 font-semibold">
-                  <span class="w-2 h-2 rounded-full bg-blue-400"></span>
+                <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#9A5B25]/20 border border-[#C8A97E]/40 text-xs text-[#E5C99B] font-semibold">
+                  <span class="w-2 h-2 rounded-full bg-[#C8A97E]"></span>
                   <span>B2B Textile Supply Chain &amp; AI Sourcing Platform</span>
                 </div>
                 <h1 class="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] text-white">
@@ -1849,7 +1873,7 @@
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
                   </button>
                   <button type="button" data-action="nav-page" data-page="ai-sourcing" class="px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-sm border border-white/15 transition inline-flex items-center gap-2">
-                    <svg class="w-4 h-4 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"/></svg>
+                    <svg class="w-4 h-4 text-[#D4A974]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"/></svg>
                     <span>AI Sourcing</span>
                   </button>
                 </div>
@@ -1862,7 +1886,7 @@
                   <div class="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/15 to-transparent"></div>
                   <div class="absolute bottom-4 left-4 right-4 grid grid-cols-3 gap-2.5 text-xs">
                     <div class="p-3 rounded-xl bg-slate-900/85 backdrop-blur-md border border-white/10">
-                      <div class="text-[10px] font-bold uppercase text-blue-400">Spun &amp; Filament</div>
+                      <div class="text-[10px] font-bold uppercase text-[#D4A974]">Spun &amp; Filament</div>
                       <div class="font-bold text-white mt-0.5 truncate">20s–60s Ne &amp; DTY</div>
                     </div>
                     <div class="p-3 rounded-xl bg-slate-900/85 backdrop-blur-md border border-white/10">
@@ -1883,28 +1907,28 @@
           <section class="bg-white border-b border-slate-200/80 py-8">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
               <div class="flex items-start gap-3.5">
-                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center shrink-0 font-bold">✓</div>
+                <div class="w-10 h-10 rounded-xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] flex items-center justify-center shrink-0 font-bold">✓</div>
                 <div>
                   <h2 class="font-display font-bold text-sm text-slate-900">Verified Suppliers</h2>
                   <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">GSTIN, PAN, installed machinery, and quality certifications verified before listing.</p>
                 </div>
               </div>
               <div class="flex items-start gap-3.5">
-                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center shrink-0 font-bold">⚙</div>
+                <div class="w-10 h-10 rounded-xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] flex items-center justify-center shrink-0 font-bold">⚙</div>
                 <div>
                   <h2 class="font-display font-bold text-sm text-slate-900">Technical Specifications</h2>
                   <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">Filter by Yarn Count, GSM, Weave/Knit Construction, Width, Finish, and MOQ.</p>
                 </div>
               </div>
               <div class="flex items-start gap-3.5">
-                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center shrink-0 font-bold">✦</div>
+                <div class="w-10 h-10 rounded-xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] flex items-center justify-center shrink-0 font-bold">✦</div>
                 <div>
                   <h2 class="font-display font-bold text-sm text-slate-900">Explainable AI Matching</h2>
                   <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">Hard eligibility filtering paired with 100-point technical, price, and SLA ranking.</p>
                 </div>
               </div>
               <div class="flex items-start gap-3.5">
-                <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center shrink-0 font-bold">⇄</div>
+                <div class="w-10 h-10 rounded-xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] flex items-center justify-center shrink-0 font-bold">⇄</div>
                 <div>
                   <h2 class="font-display font-bold text-sm text-slate-900">End-to-End Procurement</h2>
                   <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">RFQs, side-by-side quotation comparison, sample approvals, and batch tracking.</p>
@@ -1914,15 +1938,15 @@
           </section>
 
           <!-- 3. PRODUCT / MATERIAL CATEGORY DISCOVERY -->
-          <section class="py-12 bg-[#F8FAFC] border-b border-slate-200/80">
+          <section class="py-12 bg-[#F6F4EF] border-b border-[#E2DDD3]">
             <div class="max-w-7xl mx-auto px-4 sm:px-6 space-y-7">
               <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
-                  <span class="text-xs font-bold uppercase tracking-wider text-blue-600">Material Taxonomy</span>
-                  <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">Explore Textile Categories</h2>
-                  <p class="text-xs sm:text-sm text-slate-500 mt-1">Select a textile category to browse verified mill offerings with complete technical specifications.</p>
+                  <span class="text-xs font-bold uppercase tracking-wider text-[#9A5B25]">Material Taxonomy</span>
+                  <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-[#1C1917] mt-1">Explore Textile Categories</h2>
+                  <p class="text-xs sm:text-sm text-[#68645C] mt-1">Select a textile category to browse verified mill offerings with complete technical specifications.</p>
                 </div>
-                <button type="button" data-action="nav-page" data-page="categories" class="text-xs font-bold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1">
+                <button type="button" data-action="nav-page" data-page="categories" class="text-xs font-bold text-[#9A5B25] hover:text-[#784318] inline-flex items-center gap-1">
                   <span>View All Categories</span>
                   <span>→</span>
                 </button>
@@ -1938,24 +1962,24 @@
                       data-group="${escapeHtml(vc.filterGroup)}"
                       role="button"
                       tabindex="0"
-                      class="group cursor-pointer bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-2xs hover:shadow-xl hover:-translate-y-1 hover:border-blue-400 transition-all duration-200 flex flex-col"
+                      class="group cursor-pointer bg-white rounded-2xl border border-[#E2DDD3] overflow-hidden shadow-2xs hover:shadow-xl hover:-translate-y-1 hover:border-[#B58958] transition-all duration-200 flex flex-col"
                     >
-                      <div class="relative h-40 w-full overflow-hidden bg-slate-900">
+                      <div class="relative h-40 w-full overflow-hidden bg-[#231E19]">
                         <img src="${imgSrc}" alt="${escapeHtml(vc.title)}" loading="lazy" class="w-full h-full object-cover max-w-full group-hover:scale-105 transition duration-300" />
-                        <div class="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent"></div>
-                        <span class="absolute top-3 left-3 px-2.5 py-0.5 rounded-md bg-slate-900/80 backdrop-blur-xs text-white text-[10px] font-semibold border border-white/15">
+                        <div class="absolute inset-0 bg-gradient-to-t from-[#1B1713]/75 via-[#1B1713]/15 to-transparent"></div>
+                        <span class="absolute top-3 left-3 px-2.5 py-0.5 rounded-md bg-[#231E19]/85 backdrop-blur-xs text-[#FAF8F5] text-[10px] font-semibold border border-white/15">
                           ${escapeHtml(vc.badge)}
                         </span>
-                        <span class="absolute bottom-2.5 right-3 px-2 py-0.5 rounded-md bg-blue-600 text-white font-mono text-[10px] font-bold">
+                        <span class="absolute bottom-2.5 right-3 px-2 py-0.5 rounded-md bg-[#9A5B25] text-white font-mono text-[10px] font-bold">
                           ${count} Products
                         </span>
                       </div>
                       <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
                         <div>
-                          <h3 class="font-display font-bold text-sm text-slate-900 group-hover:text-blue-600 transition">${escapeHtml(vc.title)}</h3>
-                          <p class="text-xs text-slate-500 mt-1 line-clamp-2 leading-relaxed">${escapeHtml(vc.desc)}</p>
+                          <h3 class="font-display font-bold text-sm text-[#1C1917] group-hover:text-[#9A5B25] transition">${escapeHtml(vc.title)}</h3>
+                          <p class="text-xs text-[#68645C] mt-1 line-clamp-2 leading-relaxed">${escapeHtml(vc.desc)}</p>
                         </div>
-                        <div class="pt-2.5 border-t border-slate-100 text-xs font-bold text-blue-600 group-hover:text-blue-700 flex items-center justify-between">
+                        <div class="pt-2.5 border-t border-[#EFECE4] text-xs font-bold text-[#9A5B25] group-hover:text-[#784318] flex items-center justify-between">
                           <span>Explore ${escapeHtml(vc.title)}</span>
                           <span>→</span>
                         </div>
@@ -1972,7 +1996,7 @@
             <div class="max-w-7xl mx-auto px-4 sm:px-6 space-y-7">
               <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
-                  <span class="text-xs font-bold uppercase tracking-wider text-blue-600">Product Catalogue</span>
+                  <span class="text-xs font-bold uppercase tracking-wider text-[#9A5B25]">Product Catalogue</span>
                   <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">Featured Textile Materials</h2>
                   <p class="text-xs sm:text-sm text-slate-500 mt-1">Click anywhere on any product card to view its 4-angle studio gallery, technical specifications, and RFQ actions.</p>
                 </div>
@@ -1988,11 +2012,11 @@
           </section>
 
           <!-- 5. INTERACTIVE AI SOURCING PREVIEW -->
-          <section class="py-12 bg-[#F8FAFC] border-b border-slate-200/80">
+          <section class="py-12 bg-[#F6F4EF] border-b border-[#E2DDD3]">
             <div class="max-w-7xl mx-auto px-4 sm:px-6">
               <div class="bg-white rounded-3xl border border-slate-200/90 p-6 sm:p-8 shadow-sm grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 <div class="lg:col-span-5 space-y-3.5">
-                  <span class="px-3 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">Intelligent B2B Sourcing</span>
+                  <span class="px-3 py-1 rounded-full bg-[#EFE7DA] text-[#7A4B20] border border-[#D9C7AE] text-xs font-bold">Intelligent B2B Sourcing</span>
                   <h2 class="font-display text-2xl font-extrabold text-slate-900">Match Specifications Against Verified Mill Capacity</h2>
                   <p class="text-xs sm:text-sm text-slate-500 leading-relaxed">
                     Enter your required material, composition, GSM, finish, quantity, and target price. Kapda Bazaar filters out ineligible offerings and ranks verified mills with a 100-point technical and commercial breakdown.
@@ -2050,11 +2074,11 @@
             <div class="max-w-7xl mx-auto px-4 sm:px-6 space-y-7">
               <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                 <div>
-                  <span class="text-xs font-bold uppercase tracking-wider text-blue-600">Supplier Network</span>
-                  <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">Verified Textile Mills &amp; Processors</h2>
-                  <p class="text-xs sm:text-sm text-slate-500 mt-1">Audited Indian spinning mills, weaving &amp; knitting plants, and dyeing units.</p>
+                  <span class="text-xs font-bold uppercase tracking-wider text-[#9A5B25]">Supplier Network</span>
+                  <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-[#1C1917] mt-1">Verified Textile Mills &amp; Processors</h2>
+                  <p class="text-xs sm:text-sm text-[#68645C] mt-1">Audited Indian spinning mills, weaving &amp; knitting plants, and dyeing units.</p>
                 </div>
-                <button type="button" data-action="nav-page" data-page="suppliers" class="text-xs font-bold text-blue-600 hover:underline">Open Supplier Directory →</button>
+                <button type="button" data-action="nav-page" data-page="suppliers" class="text-xs font-bold text-[#9A5B25] hover:underline">Open Supplier Directory →</button>
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -2062,7 +2086,7 @@
                   const mfg = DB.manufacturing_capabilities.find(m => m.seller_org_id === sup.id);
                   const prodCount = DB.products.filter(p => p.seller_org_id === sup.id && p.moderation_status === 'PUBLISHED').length;
                   return `
-                    <div class="bg-[#F8FAFC] rounded-2xl border border-slate-200/90 p-6 hover:bg-white hover:shadow-md transition flex flex-col justify-between space-y-4">
+                    <div class="bg-[#FAF8F5] rounded-2xl border border-[#E2DDD3] p-6 hover:bg-white hover:shadow-md transition flex flex-col justify-between space-y-4">
                       <div class="flex items-start justify-between gap-3">
                         <div>
                           <div class="flex items-center gap-2 flex-wrap">
@@ -2084,7 +2108,7 @@
                       ` : ''}
                       <div class="flex items-center justify-between pt-2 border-t border-slate-200/70 text-xs">
                         <span class="text-slate-500 font-medium">${prodCount} Active Products • On-Time SLA ${sup.on_time_delivery_pct}%</span>
-                        <button type="button" data-action="view-supplier-modal" data-org-id="${sup.id}" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-blue-600 text-white font-bold transition">
+                        <button type="button" data-action="view-supplier-modal" data-org-id="${sup.id}" class="px-4 py-2 rounded-xl bg-[#231E19] hover:bg-[#9A5B25] text-white font-bold transition">
                           View Supplier →
                         </button>
                       </div>
@@ -2096,7 +2120,7 @@
           </section>
 
           <!-- 7. FINAL PROFESSIONAL CTA -->
-          <section class="py-12 bg-[#F8FAFC]">
+          <section class="py-12 bg-[#F6F4EF]">
             <div class="max-w-7xl mx-auto px-4 sm:px-6">
               <div class="rounded-3xl bg-[#141C26] border border-[#283546] text-white p-8 sm:p-10 shadow-xl flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
                 <div class="space-y-2 max-w-xl">
@@ -5568,16 +5592,16 @@
                           const paySt = o.payment_status || 'ESCROW_HELD';
                           const shipProgress = ship ? Number(ship.progress_pct ?? (ship.assignment_status === 'DELIVERED' ? 100 : 60)) : (stage === 'Completed' || stage === 'Delivered' ? 100 : (paySt === 'PENDING_ADVANCE' ? 10 : 35));
                           const alreadyReviewed = (DB.order_reviews || []).some(rv => rv && rv.order_id === o.id);
-                          const payBadgeCls = paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED' ? 'bg-[#EAF2EE] text-[#1F513A] border-[#C4D9CE]' : (paySt === 'UTR_SUBMITTED' ? 'bg-sky-50 text-sky-900 border-sky-200' : 'bg-amber-50 text-amber-900 border-amber-200');
+                          const payBadgeCls = paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED' ? 'bg-[#E8F1EC] text-[#1F513A] border-[#B9D6C5]' : (paySt === 'UTR_SUBMITTED' ? 'bg-[#FDF3E3] text-[#854D1E] border-[#E6CA9B]' : 'bg-[#FEF7E6] text-[#9A5B25] border-[#E5CFA3]');
                           const payLabel = paySt === 'ESCROW_RELEASED' ? 'Escrow Released to Mill' : (paySt === 'ESCROW_HELD' ? '100% Advance Secured in Escrow' : (paySt === 'UTR_SUBMITTED' ? 'Advance UTR Submitted (Verifying)' : '100% Advance Payment Pending'));
                           return `
                       <div class="rounded-xl border border-[#E2DDD3] p-5 space-y-3.5">
                         <div class="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <div class="flex flex-wrap items-center gap-2">
-                              <span class="font-mono text-xs font-bold text-[#7A5C38]">${escapeHtml(o.order_number)}</span>
-                              <span class="px-2.5 py-0.5 rounded bg-[#EFECE4] text-[#18222F] font-bold text-xs">${escapeHtml(stage)}</span>
-                              <span class="px-2.5 py-0.5 rounded border text-[10.5px] font-bold ${payBadgeCls}">🛡️ ${escapeHtml(payLabel)}</span>
+                              <span class="font-mono text-xs font-bold text-[#9A5B25]">${escapeHtml(o.order_number)}</span>
+                              <span class="px-2.5 py-0.5 rounded bg-[#F2ECE1] text-[#231E19] font-bold text-xs">${escapeHtml(stage)}</span>
+                              <span class="px-2.5 py-0.5 rounded border text-[10.5px] font-bold ${payBadgeCls}">✓ ${escapeHtml(payLabel)}</span>
                               ${o.is_disputed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">DISPUTED: ${escapeHtml(o.dispute_reason)}</span>` : ''}
                               ${ship && ship.is_delayed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">TRANSIT DELAY ALERT</span>` : ''}
                             </div>
@@ -5588,7 +5612,7 @@
                             ${paySt === 'PENDING_ADVANCE' ? `
                               <button type="button" data-action="open-pay-advance-modal" data-order-id="${o.id}" class="px-3.5 py-1.5 rounded-lg bg-[#C8A97E] hover:bg-[#B89668] text-[#14181F] text-xs font-extrabold shadow-xs transition">💳 Pay 100% Advance (Escrow)</button>
                             ` : ''}
-                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#18222F] hover:bg-[#0F1722] text-white text-xs font-semibold transition">📍 Track Order</button>
+                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#231E19] hover:bg-[#9A5B25] text-[#FAF8F5] text-xs font-semibold transition">Track Live</button>
                             <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-[#18222F] text-xs font-semibold transition">🧾 GST Invoice / PO</button>
                             ${(paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED') && stage !== 'Completed' ? `
                               <button type="button" data-action="buyer-confirm-delivery" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#1F513A] text-white text-xs font-semibold">Confirm Delivery Receipt</button>
@@ -5602,15 +5626,15 @@
                         </div>
 
                         <!-- Live Tracking Progress Strip -->
-                        <div class="p-3 rounded-lg bg-white border border-[#E2DDD3] space-y-1.5 text-xs">
+                        <div class="p-3 rounded-lg bg-[#FAF8F5] border border-[#E5DEC9] space-y-1.5 text-xs">
                           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                            <span class="font-bold text-[#18222F]">Fulfilment &amp; Transit Progress (${shipProgress}%)</span>
+                            <span class="font-bold text-[#231E19]">Fulfilment &amp; Transit Progress (${shipProgress}%)</span>
                             <span class="text-[#68645C]">
                               ${ship ? `Location: <strong>${escapeHtml(ship.current_location || ship.origin_hub || 'Transit Hub')}</strong>${ship.estimated_delivery_at ? ` • ETA: <strong>${escapeHtml(ship.estimated_delivery_at)}</strong>` : ''}` : (paySt === 'PENDING_ADVANCE' ? 'Pay 100% advance into Escrow to unlock mill production & live tracking' : 'In Mill Production / Preparing Dispatch')}
                             </span>
                           </div>
-                          <div class="w-full h-2 rounded-full bg-[#EFECE4] overflow-hidden">
-                            <div class="h-full rounded-full ${ship && ship.is_delayed ? 'bg-rose-600' : 'bg-[#1F513A]'}" style="width: ${shipProgress}%"></div>
+                          <div class="w-full h-2 rounded-full bg-[#EAE3D5] overflow-hidden">
+                            <div class="h-full rounded-full ${ship && ship.is_delayed ? 'bg-rose-600' : (shipProgress >= 100 ? 'bg-[#1F513A]' : 'bg-[#9A5B25]')}" style="width: ${shipProgress}%"></div>
                           </div>
                         </div>
 
@@ -6121,9 +6145,9 @@
                             <p class="text-[#68645C]">Buyer: <strong>${escapeHtml(String(o.buyer_company || 'Verified Platform Buyer').replace(/^\[DEMO\]\s*/i, ''))}</strong> • Qty: <strong>${formatNumber(o.quantity)} ${escapeHtml(o.unit)}</strong> • Value: <strong>${formatINR(o.grand_total_inr || o.total_amount)}</strong></p>
                           </div>
                           <div class="flex flex-wrap items-center gap-1.5">
-                            <span class="px-3 py-1 rounded bg-[#EFECE4] text-[#18222F] font-bold">${escapeHtml(st)}</span>
-                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#18222F] text-white font-semibold">📍 Track</button>
-                            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-2.5 py-1 rounded border border-[#D5CFC2] text-[#18222F] font-semibold">🧾 Invoice</button>
+                            <span class="px-3 py-1 rounded bg-[#F2ECE1] text-[#231E19] font-bold">${escapeHtml(st)}</span>
+                            <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-2.5 py-1 rounded bg-[#231E19] hover:bg-[#9A5B25] text-[#FAF8F5] font-semibold transition">Track Live</button>
+                            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-2.5 py-1 rounded border border-[#D5CFC2] text-[#231E19] font-semibold">🧾 Invoice</button>
                           </div>
                         </div>
                         <div class="pt-2 border-t border-[#EFECE6] flex flex-wrap items-center justify-between gap-2">
@@ -6590,7 +6614,7 @@
               </div>
               <div class="flex flex-wrap gap-1.5">
                 ${['ALL', 'ASSIGNED', 'PICKED_UP', 'IN_TRANSIT', 'DELIVERED', 'DELAYED'].map(st => `
-                  <button type="button" data-action="set-logistics-filter" data-status="${st}" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${filterSt === st ? 'bg-[#18222F] text-white' : 'bg-[#FAF8F5] text-[#4A4E54] border border-[#E2DDD3]'}">${st}</button>
+                  <button type="button" data-action="set-logistics-filter" data-status="${st}" class="px-3 py-1.5 rounded-lg text-xs font-semibold ${filterSt === st ? 'bg-[#231E19] text-[#FAF8F5]' : 'bg-[#FAF8F5] text-[#4A4E54] border border-[#E2DDD3]'}">${st}</button>
                 `).join('')}
               </div>
             </div>
@@ -6607,7 +6631,7 @@
                       <div>
                         <div class="flex items-center gap-2">
                           <span class="font-mono text-xs font-bold text-[#7A5C38]">${escapeHtml(s.shipment_number)} (LR: ${escapeHtml(s.lr_number || s.tracking_reference || 'Pending')})</span>
-                          <span class="px-2.5 py-0.5 rounded bg-[#EFECE4] text-[#18222F] text-xs font-bold">${escapeHtml(st)}</span>
+                          <span class="px-2.5 py-0.5 rounded bg-[#F2ECE1] text-[#231E19] text-xs font-bold">${escapeHtml(st)}</span>
                           ${s.is_delayed ? `<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10.5px] font-bold">DELAY FLAGGED</span>` : ''}
                         </div>
                         <h3 class="font-display font-bold text-base text-[#14181F] mt-1">${escapeHtml(s.origin_hub || s.origin_city || 'Origin Hub')} &rarr; ${escapeHtml(s.destination_hub || s.destination_city || 'Destination Hub')} (Order: ${escapeHtml(s.order_id)})</h3>
@@ -6651,7 +6675,7 @@
                           ['IN_TRANSIT', 'Add Transit Checkpoint'],
                           ['DELIVERED', 'Record POD & Mark Delivered']
                         ].map(([code, label]) => `
-                          <button type="button" data-action="logistics-update-shipment" data-shipment-id="${s.id}" data-status="${code}" class="px-3 py-1.5 rounded-lg border ${st === code ? 'bg-[#18222F] text-white border-[#18222F]' : 'bg-white text-[#18222F] border-[#D5CFC2] hover:bg-[#FAF8F5]'} font-semibold text-[11px] transition">
+                          <button type="button" data-action="logistics-update-shipment" data-shipment-id="${s.id}" data-status="${code}" class="px-3 py-1.5 rounded-lg border ${st === code ? 'bg-[#231E19] text-[#FAF8F5] border-[#231E19]' : 'bg-white text-[#231E19] border-[#D5CFC2] hover:bg-[#FAF8F5]'} font-semibold text-[11px] transition">
                             ${label}
                           </button>
                         `).join('')}
@@ -6957,64 +6981,11 @@
       `);
     }
 
-    function openTrackLookupModal() {
-      const myOrds = (DB && Array.isArray(DB.orders)) ? DB.orders : [];
-      openModal(`
-        <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
-          <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Live Supply Chain &amp; Consignment Tracking</span>
-            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Track Purchase Order or LR / Shipment</h2>
-          </div>
-          <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
-        </div>
-        <form id="kb-track-lookup-form" class="space-y-3.5 text-xs">
-          <div class="flex flex-col sm:flex-row gap-2">
-            <input id="track-lookup-input" type="text" required placeholder="Enter Order # (e.g. ORD-2026-9001) or Shipment / LR # (e.g. SHP-2026-401)" class="kb-input font-mono flex-1" />
-            <button type="submit" class="px-5 py-2.5 rounded-lg kb-btn-primary font-semibold shrink-0">Track Consignment &rarr;</button>
-          </div>
-          ${!ACTIVE_USER ? `
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] text-[#4A4E54]">
-              Sign in with your Buyer, Seller, or Logistics account to view encrypted organization shipment telemetry and Batch/QA checkpoints.
-            </div>
-          ` : (myOrds.length > 0 ? `
-            <div class="space-y-1.5">
-              <div class="font-bold text-[#18222F]">Quick Track Your Active Orders:</div>
-              <div class="flex flex-wrap gap-2">
-                ${myOrds.slice(0, 6).map(o => `
-                  <button type="button" data-action="open-order-tracker" data-order-id="${o.id}" class="px-3 py-1.5 rounded-lg bg-[#FAF8F5] hover:bg-[#EFECE4] border border-[#E2DDD3] font-mono font-semibold text-[#18222F]">
-                    📍 ${escapeHtml(o.order_number)} (${escapeHtml(o.order_stage || o.order_status)})
-                  </button>
-                `).join('')}
-              </div>
-            </div>
-          ` : `<div class="text-[#68645C]">No active orders in your account yet.</div>`)}
-        </form>
-      `);
-    }
-
-    function openOrderTrackerModal(orderOrPayload) {
-      let o = null;
-      let sh = null;
-      let batch = null;
-      let insp = null;
-      if (orderOrPayload && typeof orderOrPayload === 'object' && orderOrPayload.order) {
-        o = orderOrPayload.order;
-        sh = orderOrPayload.shipment || null;
-        batch = orderOrPayload.batch || null;
-        insp = orderOrPayload.inspection || null;
-      } else {
-        const oid = typeof orderOrPayload === 'string' ? orderOrPayload : '';
-        o = (DB.orders || []).find(x => x.id === oid || x.order_number === oid) || null;
-        if (o) {
-          sh = (DB.shipments || []).find(s => s && s.order_id === o.id) || null;
-          batch = (DB.batches || []).find(b => b && b.order_id === o.id) || null;
-          insp = (DB.inspections || []).find(i => i && i.order_id === o.id) || null;
-        }
-      }
-      if (!o) {
-        showToast('Order Not Found', 'Could not locate tracking record for this order.', 'warn');
-        return;
-      }
+    function computeOrderTrackingSnapshot(o) {
+      const sh = (DB.shipments || []).find(s => s && s.order_id === o.id) || null;
+      const batch = (DB.batches || []).find(b => b && b.order_id === o.id) || null;
+      const lot = batch ? ((DB.lots || []).find(l => l && l.batch_id === batch.id) || null) : null;
+      const insp = (DB.inspections || []).find(i => i && i.order_id === o.id) || (DB.qc_inspections || []).find(i => i && i.order_id === o.id) || null;
       const st = o.order_stage || o.order_status || 'Production Pending';
       const paySt = o.payment_status || 'ESCROW_HELD';
       const stLow = st.toLowerCase();
@@ -7030,79 +7001,332 @@
       const steps = ['Escrow Funded', 'Mill Production', '4-Point QA', 'Dispatched / LR', 'In Transit', 'Delivered'];
       const events = (sh && Array.isArray(sh.events)) ? sh.events : [];
       const timeline = Array.isArray(o.timeline) ? o.timeline : [];
+      return { o, sh, batch, lot, insp, st, paySt, shpSt, stepIdx, pct, steps, events, timeline };
+    }
+
+    function renderOrderTrackingTelemetryHtml(snap, options = {}) {
+      const { o, sh, batch, lot, insp, st, paySt, stepIdx, pct, steps, events, timeline } = snap;
+      const showModalBtns = Boolean(options.inModal);
+      const payBadgeText = paySt === 'ESCROW_RELEASED'
+        ? 'Escrow Released'
+        : (paySt === 'ESCROW_HELD'
+          ? '100% Advance Secured'
+          : (paySt === 'UTR_SUBMITTED' ? 'UTR Verification Pending' : '100% Advance Pending'));
+      const payPillCls = (paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED')
+        ? 'bg-[#2E7D5B]/25 text-[#D2F0DF] border-[#4A9B74]/40'
+        : 'bg-[#9A5B25]/30 text-[#FCE7C8] border-[#C8A97E]/40';
+      const barFillCls = (sh && sh.is_delayed)
+        ? 'bg-rose-400'
+        : (pct >= 100 ? 'bg-[#3C946B]' : 'bg-[#D4914A]');
+
+      return `
+        <div class="space-y-4 text-xs">
+          ${sh && sh.is_delayed ? `
+            <div class="p-3.5 rounded-xl bg-[#FDF2F2] border border-[#E8B8B8] text-[#8B1E1E] font-semibold flex items-center justify-between gap-2">
+              <span>Carrier Transit Delay Alert Active — Check corridor updates below or raise an Escrow Desk inquiry.</span>
+            </div>
+          ` : ''}
+
+          <!-- Warm Espresso & Burnished Copper 6-Stage Progress Card (Zero AI-Blue) -->
+          <div class="p-4 sm:p-5 rounded-2xl bg-[#231E19] text-[#FAF8F5] border border-[#3B3127] space-y-4 shadow-sm">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-md bg-[#342B22] border border-[#524334] text-[#E5C99B] font-mono text-[10.5px] font-bold">${escapeHtml(o.order_number)}</span>
+                  <span class="px-2.5 py-0.5 rounded-md border text-[10.5px] font-semibold ${payPillCls}">${escapeHtml(payBadgeText)}</span>
+                </div>
+                <div class="text-sm sm:text-base font-display font-bold text-[#FAF8F5] pt-0.5">${escapeHtml(o.product_title || o.product_name || 'Mill Consignment')}</div>
+                <div class="text-[11px] text-[#D6CFC3]">
+                  ${sh ? `${escapeHtml(sh.origin_city || sh.origin_hub || 'Mill Hub')} &rarr; ${escapeHtml(sh.destination_city || sh.destination_hub || 'Buyer Hub')}` : `Stage: ${escapeHtml(st)} • ${paySt === 'PENDING_ADVANCE' ? 'Deposit 100% Advance to start production' : 'Mill Production & QA Scheduled'}`}
+                </div>
+              </div>
+              <div class="text-right font-mono shrink-0">
+                <div class="text-xl sm:text-2xl font-extrabold ${pct >= 100 ? 'text-[#86CEAC]' : 'text-[#F3C677]'}">${pct}%</div>
+                <div class="text-[10.5px] text-[#CFC6B8]">${sh && sh.estimated_delivery_at ? `ETA: ${escapeHtml(sh.estimated_delivery_at)}` : 'SLA Monitored'}</div>
+              </div>
+            </div>
+
+            <div class="w-full h-2.5 rounded-full bg-[#3A3128] overflow-hidden">
+              <div class="h-full rounded-full transition-all duration-300 ${barFillCls}" style="width: ${pct}%"></div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-6 gap-1.5 text-center pt-0.5">
+              ${steps.map((lbl, idx) => {
+                const done = stepIdx >= idx + 1;
+                const isCurrent = stepIdx === idx + 1;
+                return `
+                  <div class="p-2 rounded-lg border ${done ? (isCurrent ? 'bg-[#9A5B25]/35 border-[#E5B97A]/70 text-[#FFF8EE] font-bold' : 'bg-[#1F513A]/35 border-[#5BA882]/50 text-[#E6F5EC] font-semibold') : 'bg-[#2B251F] border-[#3F352C] text-[#9E9588]'} text-[10px] leading-tight">
+                    ${done ? '✓ ' : `${idx + 1}. `}${lbl}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <!-- Shipment, LR, E-Way Bill & Batch/Lot Traceability Cards -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#E2DDD3]"><span class="text-[10px] font-semibold text-[#78736A] uppercase block">Shipment / LR #</span><strong class="font-mono text-[#1C1917] break-all">${escapeHtml(sh ? `${sh.shipment_number} (${sh.lr_number || sh.tracking_reference || '—'})` : 'Pending Dispatch')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#E2DDD3]"><span class="text-[10px] font-semibold text-[#78736A] uppercase block">Truck / E-Way Bill</span><strong class="font-mono text-[#1C1917] break-all">${escapeHtml(sh ? `${sh.vehicle_number || 'TBD'}${sh.eway_bill_number ? ' • ' + sh.eway_bill_number : ''}` : 'Not Dispatched')}</strong></div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#E2DDD3]"><span class="text-[10px] font-semibold text-[#78736A] uppercase block">Production Batch</span><strong class="font-mono text-[#1C1917]">${escapeHtml(batch ? batch.batch_code : 'Pending Mill')}</strong>${lot && lot.lot_code ? `<div class="text-[10px] text-[#9A5B25] mt-0.5 font-mono">Lot: ${escapeHtml(lot.lot_code)}</div>` : ''}</div>
+            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#E2DDD3]"><span class="text-[10px] font-semibold text-[#78736A] uppercase block">4-Point QA Status</span><strong class="text-[#1F513A]">${escapeHtml(insp ? `${insp.report_number || insp.inspection_number} (${insp.status})` : 'Scheduled')}</strong></div>
+          </div>
+
+          <!-- Courier Checkpoints & Order Lifecycle -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-60 overflow-y-auto scrollbar-thin">
+              <div class="font-bold text-[#231E19] flex items-center justify-between">
+                <span>Courier Transit Checkpoints</span>
+                <span class="px-2 py-0.5 rounded bg-[#F2ECE1] text-[#9A5B25] font-mono text-[10px]">${events.length} Scans</span>
+              </div>
+              ${events.length === 0 ? `<div class="text-[#68645C] p-2.5 rounded-lg bg-[#FAF8F5] border border-[#EAE5DB]">No transit scans recorded yet — checkpoints appear here once the mill dispatches the lot.</div>` : events.slice().reverse().map((ev, idx) => `
+                <div class="p-2.5 rounded-lg bg-[#FAF8F5] border ${idx === 0 ? 'border-[#C8A97E]' : 'border-[#EAE5DB]'} text-[11px]">
+                  <div class="flex justify-between gap-2 font-bold text-[#1C1917]"><span><span class="inline-block w-1.5 h-1.5 rounded-full ${idx === 0 ? 'bg-[#9A5B25]' : 'bg-[#1F513A]'} mr-1.5"></span>${escapeHtml(ev.status)} • ${escapeHtml(ev.checkpoint)}</span><span class="font-mono text-[#78736A] shrink-0">${escapeHtml(ev.timestamp)}</span></div>
+                  <div class="text-[#4A4E54] mt-0.5 pl-3">${escapeHtml(ev.note)}</div>
+                </div>
+              `).join('')}
+            </div>
+            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-60 overflow-y-auto scrollbar-thin">
+              <div class="font-bold text-[#231E19] flex items-center justify-between">
+                <span>Escrow &amp; Production Timeline</span>
+                <span class="px-2 py-0.5 rounded bg-[#E8F1EC] text-[#1F513A] font-mono text-[10px]">${timeline.length} Events</span>
+              </div>
+              ${timeline.length === 0 ? `<div class="text-[#68645C] p-2.5 rounded-lg bg-[#FAF8F5] border border-[#EAE5DB]">Order created — awaiting production and QA checkpoints.</div>` : timeline.slice().reverse().map((tl, idx) => `
+                <div class="p-2.5 rounded-lg bg-[#FAF8F5] border ${idx === 0 ? 'border-[#C8A97E]' : 'border-[#EAE5DB]'} text-[11px]">
+                  <div class="flex justify-between gap-2 font-bold text-[#1C1917]"><span><span class="inline-block w-1.5 h-1.5 rounded-full ${idx === 0 ? 'bg-[#9A5B25]' : 'bg-[#1F513A]'} mr-1.5"></span>${escapeHtml(tl.stage)}</span><span class="font-mono text-[#78736A] shrink-0">${escapeHtml(tl.timestamp)}</span></div>
+                  ${tl.note ? `<div class="text-[#4A4E54] mt-0.5 pl-3">${escapeHtml(tl.note)}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-3.5 py-2 rounded-lg border border-[#D5CFC2] bg-white hover:bg-[#FAF8F5] text-[#231E19] font-semibold">🧾 GST Invoice / PO</button>
+              ${ACTIVE_USER && ACTIVE_USER.role === 'BUYER' && paySt === 'PENDING_ADVANCE' ? `
+                <button type="button" data-action="open-pay-advance-modal" data-order-id="${o.id}" class="px-3.5 py-2 rounded-lg bg-[#C8A97E] hover:bg-[#B89668] text-[#1C1917] font-extrabold">Deposit 100% Advance</button>
+              ` : ''}
+              ${ACTIVE_USER && ACTIVE_USER.role === 'BUYER' && (paySt === 'ESCROW_HELD' || paySt === 'ESCROW_RELEASED') && st !== 'Completed' ? `
+                <button type="button" data-action="buyer-confirm-delivery" data-order-id="${o.id}" class="px-3.5 py-2 rounded-lg bg-[#1F513A] hover:bg-[#173E2C] text-white font-semibold">Confirm Delivery Receipt</button>
+              ` : ''}
+            </div>
+            ${showModalBtns ? `
+              <div class="flex items-center gap-2">
+                <button type="button" data-action="track-page-from-modal" data-order-id="${o.id}" class="px-3.5 py-2 rounded-lg border border-[#D5CFC2] text-[#9A5B25] hover:bg-[#FAF8F5] font-semibold">Open Tracking Hub &rarr;</button>
+                <button type="button" data-action="close-modal" class="px-4 py-2 rounded-lg bg-[#231E19] hover:bg-[#9A5B25] text-[#FAF8F5] font-semibold transition">Close</button>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTrackOrderPage() {
+      ensureDatabaseAndState();
+      const allOrders = (DB.orders || []).slice().sort((a, b) => String(b.created_at || b.id || '').localeCompare(String(a.created_at || a.id || '')));
+      const role = ACTIVE_USER ? ACTIVE_USER.role : null;
+      const myOrders = !ACTIVE_USER ? [] : allOrders.filter(o => {
+        if (!o) return false;
+        if (role === 'ADMIN' || role === 'LOGISTICS' || role === 'INSPECTOR') return true;
+        if (role === 'BUYER') return !ACTIVE_USER.organization_id || o.buyer_org_id === ACTIVE_USER.organization_id;
+        if (role === 'SELLER') return !ACTIVE_USER.organization_id || o.seller_org_id === ACTIVE_USER.organization_id;
+        return true;
+      });
+
+      const statusFilter = STATE.trackStatusFilter || 'ALL';
+      const searchText = (STATE.trackQuickFilter || '').trim().toLowerCase();
+      const filteredOrders = myOrders.filter(o => {
+        const snap = computeOrderTrackingSnapshot(o);
+        if (statusFilter === 'DELIVERED' && snap.stepIdx < 6) return false;
+        if (statusFilter === 'ACTIVE' && snap.stepIdx >= 6) return false;
+        if (!searchText) return true;
+        const hay = `${o.order_number || ''} ${o.product_title || o.product_name || ''} ${o.seller_company || ''} ${snap.sh ? (snap.sh.shipment_number + ' ' + (snap.sh.lr_number || '')) : ''}`.toLowerCase();
+        return hay.includes(searchText);
+      });
+
+      const activeOrder = (STATE.trackLookupOverride && STATE.trackLookupOverride.order)
+        ? STATE.trackLookupOverride.order
+        : (filteredOrders.find(o => o.id === STATE.selectedTrackOrderId)
+          || myOrders.find(o => o.id === STATE.selectedTrackOrderId)
+          || filteredOrders[0]
+          || myOrders[0]
+          || null);
+
+      const activeSnap = (STATE.trackLookupOverride && STATE.trackLookupOverride.order && (!activeOrder || STATE.trackLookupOverride.order.id === activeOrder.id))
+        ? computeOrderTrackingSnapshot(STATE.trackLookupOverride.order)
+        : (activeOrder ? computeOrderTrackingSnapshot(activeOrder) : null);
+
+      const inTransitCount = myOrders.filter(o => { const s = computeOrderTrackingSnapshot(o); return s.stepIdx >= 4 && s.stepIdx < 6; }).length;
+      const deliveredCount = myOrders.filter(o => computeOrderTrackingSnapshot(o).stepIdx >= 6).length;
+
+      return `
+        <div class="bg-[#F6F4EF] min-h-screen py-8">
+          <div class="max-w-[1380px] mx-auto px-4 sm:px-6 space-y-6">
+            <!-- Header Strip (Warm Espresso + Burnished Copper) -->
+            <div class="bg-[#231E19] text-[#FAF8F5] rounded-2xl border border-[#3B3127] p-5 sm:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <span class="text-[11px] font-bold uppercase tracking-wider text-[#D4A974]">Automatic Consignment &amp; Escrow Tracking</span>
+                <h1 class="font-display text-2xl sm:text-3xl font-extrabold text-[#FAF8F5] mt-1">Live Order &amp; Logistics Telemetry</h1>
+                <p class="text-xs text-[#D6CFC3] mt-1">All your purchase orders, 4-point QA checks, LR / E-Way bills, and courier checkpoints load automatically — zero Order ID typing required.</p>
+              </div>
+              ${ACTIVE_USER ? `
+                <div class="grid grid-cols-3 gap-2.5 shrink-0 text-center">
+                  <div class="px-3.5 py-2.5 rounded-xl bg-[#2E261E] border border-[#44382D]">
+                    <div class="text-lg font-display font-extrabold text-[#E5C99B]">${myOrders.length}</div>
+                    <div class="text-[10px] uppercase tracking-wide text-[#C7BEB0]">Your Orders</div>
+                  </div>
+                  <div class="px-3.5 py-2.5 rounded-xl bg-[#2E261E] border border-[#44382D]">
+                    <div class="text-lg font-display font-extrabold text-[#F3C677]">${inTransitCount}</div>
+                    <div class="text-[10px] uppercase tracking-wide text-[#C7BEB0]">Dispatched</div>
+                  </div>
+                  <div class="px-3.5 py-2.5 rounded-xl bg-[#2E261E] border border-[#44382D]">
+                    <div class="text-lg font-display font-extrabold text-[#86CEAC]">${deliveredCount}</div>
+                    <div class="text-[10px] uppercase tracking-wide text-[#C7BEB0]">Delivered</div>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+
+            ${!ACTIVE_USER ? `
+              <div class="bg-white rounded-2xl border border-[#E2DDD3] p-6 sm:p-10 text-center max-w-2xl mx-auto space-y-4 shadow-2xs">
+                <div class="w-12 h-12 rounded-2xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] font-bold text-lg flex items-center justify-center mx-auto">⇄</div>
+                <h2 class="font-display text-xl font-extrabold text-[#1C1917]">Sign In for Instant Automatic Order Tracking</h2>
+                <p class="text-xs sm:text-sm text-[#68645C] leading-relaxed">
+                  Once signed in, all orders placed from your enterprise workspace load automatically with live mill production stages, 4-point inspection reports, truck &amp; LR numbers, and Escrow status.
+                </p>
+                <div class="flex flex-wrap justify-center gap-3 pt-1">
+                  <button type="button" data-action="nav-page" data-page="login" class="px-5 py-2.5 rounded-xl kb-btn-primary text-xs font-bold">Sign In to View My Orders &rarr;</button>
+                  <button type="button" data-action="nav-page" data-page="explore" class="px-5 py-2.5 rounded-xl border border-[#D5CFC2] text-[#231E19] hover:bg-[#FAF8F5] text-xs font-semibold">Browse Mill Lots</button>
+                </div>
+              </div>
+            ` : (myOrders.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-[#E2DDD3] p-6 sm:p-10 text-center max-w-2xl mx-auto space-y-4 shadow-2xs">
+                <div class="w-12 h-12 rounded-2xl bg-[#F4EFE6] text-[#9A5B25] border border-[#DFD5C5] font-bold text-lg flex items-center justify-center mx-auto">⇄</div>
+                <h2 class="font-display text-xl font-extrabold text-[#1C1917]">No Orders Placed Yet</h2>
+                <p class="text-xs sm:text-sm text-[#68645C] leading-relaxed">
+                  As soon as you place a direct mill order or accept a quotation, it appears here automatically with live tracking — no manual Order ID lookup needed.
+                </p>
+                <div class="flex flex-wrap justify-center gap-3 pt-1">
+                  <button type="button" data-action="nav-page" data-page="explore" class="px-5 py-2.5 rounded-xl kb-btn-primary text-xs font-bold">Explore Verified Mill Lots &rarr;</button>
+                  <button type="button" data-action="profile-menu-nav" data-target="dashboard" class="px-5 py-2.5 rounded-xl border border-[#D5CFC2] text-[#231E19] hover:bg-[#FAF8F5] text-xs font-semibold">Open Enterprise Workspace</button>
+                </div>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <!-- Left Order Switcher Rail -->
+                <div class="lg:col-span-4 bg-white rounded-2xl border border-[#E2DDD3] p-4 shadow-2xs space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <h2 class="font-display text-sm font-extrabold text-[#1C1917]">Your Orders (${filteredOrders.length})</h2>
+                    <div class="flex items-center gap-1">
+                      ${['ALL', 'ACTIVE', 'DELIVERED'].map(flt => `
+                        <button type="button" data-action="set-track-status-filter" data-filter="${flt}" class="px-2 py-1 rounded text-[10px] font-bold transition ${statusFilter === flt ? 'bg-[#231E19] text-[#FAF8F5]' : 'bg-[#F6F4EF] text-[#68645C] hover:bg-[#EAE3D5]'}">${flt}</button>
+                      `).join('')}
+                    </div>
+                  </div>
+                  ${myOrders.length > 3 ? `
+                    <input id="track-quick-filter" type="text" value="${escapeHtml(STATE.trackQuickFilter || '')}" placeholder="Filter list by product, mill or order # (optional)" class="kb-input text-xs py-1.5" />
+                  ` : ''}
+                  <div class="space-y-2 max-h-[540px] overflow-y-auto scrollbar-thin pr-1">
+                    ${filteredOrders.length === 0 ? `
+                      <div class="p-4 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB] text-center text-xs text-[#68645C]">No orders match that filter.</div>
+                    ` : filteredOrders.map(o => {
+                      const s = computeOrderTrackingSnapshot(o);
+                      const selected = activeOrder && activeOrder.id === o.id;
+                      const stageCls = s.stepIdx >= 6
+                        ? 'bg-[#E8F1EC] text-[#1F513A] border-[#B9D6C5]'
+                        : 'bg-[#FDF3E3] text-[#854D1E] border-[#E6CA9B]';
+                      return `
+                        <button
+                          type="button"
+                          data-action="select-track-order"
+                          data-order-id="${o.id}"
+                          class="w-full text-left p-3.5 rounded-xl border transition space-y-2 ${selected ? 'bg-[#FAF6EE] border-[#9A5B25] ring-1 ring-[#9A5B25]/40 shadow-2xs' : 'bg-[#FAF8F5] border-[#E2DDD3] hover:border-[#C8A97E]'}"
+                        >
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-mono text-[11px] font-bold text-[#9A5B25]">${escapeHtml(o.order_number)}</span>
+                            <span class="px-2 py-0.5 rounded border text-[10px] font-bold ${stageCls}">${escapeHtml(s.st)}</span>
+                          </div>
+                          <div class="font-bold text-xs text-[#1C1917] line-clamp-1">${escapeHtml(o.product_title || o.product_name || 'Textile Lot')}</div>
+                          <div class="flex items-center justify-between text-[10.5px] text-[#68645C]">
+                            <span>${formatNumber(o.quantity)} ${escapeHtml(o.unit)} • ${formatINR(o.grand_total_inr || o.total_amount)}</span>
+                            <span class="font-mono font-bold text-[#231E19]">${s.pct}%</span>
+                          </div>
+                          <div class="w-full h-1.5 rounded-full bg-[#E8E1D3] overflow-hidden">
+                            <div class="h-full rounded-full ${s.stepIdx >= 6 ? 'bg-[#1F513A]' : 'bg-[#9A5B25]'}" style="width: ${s.pct}%"></div>
+                          </div>
+                        </button>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+
+                <!-- Right Live Telemetry Panel -->
+                <div class="lg:col-span-8 bg-white rounded-2xl border border-[#E2DDD3] p-5 sm:p-6 shadow-2xs">
+                  ${activeSnap ? renderOrderTrackingTelemetryHtml(activeSnap, { inModal: false }) : ''}
+                </div>
+              </div>
+            `)}
+
+            ${ACTIVE_USER ? `
+              <!-- Optional External Reference Lookup (Secondary Only) -->
+              <div class="bg-white rounded-2xl border border-[#E2DDD3] p-4 sm:p-5 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <div class="text-xs font-bold text-[#231E19]">Lookup Shared External Order / LR Reference (Optional)</div>
+                  <div class="text-[11px] text-[#68645C]">Received an LR or Shipment code from a logistics coordinator? Check it directly here.</div>
+                </div>
+                <form id="kb-track-lookup-form" class="flex flex-col sm:flex-row gap-2 w-full md:w-auto">
+                  <input id="track-lookup-input" type="text" required placeholder="Optional Order # / LR #..." class="kb-input font-mono text-xs md:w-64" />
+                  <button type="submit" class="px-4 py-2 rounded-lg bg-[#231E19] hover:bg-[#9A5B25] text-[#FAF8F5] text-xs font-semibold shrink-0 transition">Check Ref &rarr;</button>
+                </form>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    function openTrackLookupModal() {
+      STATE.currentPage = 'track-order';
+      STATE.trackLookupOverride = null;
+      const drawer = document.getElementById('mobile-nav-drawer');
+      if (drawer) drawer.classList.add('hidden');
+      closeModal();
+      renderApp();
+    }
+
+    function openOrderTrackerModal(orderOrPayload) {
+      let o = null;
+      let overrideSh = null;
+      let overrideBatch = null;
+      let overrideInsp = null;
+      if (orderOrPayload && typeof orderOrPayload === 'object' && orderOrPayload.order) {
+        o = orderOrPayload.order;
+        overrideSh = orderOrPayload.shipment || null;
+        overrideBatch = orderOrPayload.batch || null;
+        overrideInsp = orderOrPayload.inspection || null;
+      } else {
+        const oid = typeof orderOrPayload === 'string' ? orderOrPayload : '';
+        o = (DB.orders || []).find(x => x.id === oid || x.order_number === oid) || null;
+      }
+      if (!o) {
+        showToast('Order Not Found', 'Could not locate tracking record for this order.', 'warn');
+        return;
+      }
+      STATE.selectedTrackOrderId = o.id;
+      const snap = computeOrderTrackingSnapshot(o);
+      if (overrideSh) snap.sh = overrideSh;
+      if (overrideBatch) snap.batch = overrideBatch;
+      if (overrideInsp) snap.insp = overrideInsp;
+      if (snap.sh && Array.isArray(snap.sh.events)) snap.events = snap.sh.events;
 
       openModal(`
         <div class="flex items-center justify-between border-b border-[#E2DDD3] pb-4 mb-4">
           <div>
-            <span class="text-xs font-bold uppercase tracking-wider text-[#7A5C38]">Live End-to-End Order &amp; Logistics Telemetry</span>
-            <h2 class="font-display text-xl font-extrabold text-[#14181F]">Track ${escapeHtml(o.order_number)} — ${escapeHtml(o.product_title || o.product_name)}</h2>
+            <span class="text-xs font-bold uppercase tracking-wider text-[#9A5B25]">Live Order &amp; Logistics Telemetry</span>
+            <h2 class="font-display text-xl font-extrabold text-[#1C1917]">Track ${escapeHtml(o.order_number)} — ${escapeHtml(o.product_title || o.product_name)}</h2>
           </div>
           <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
         </div>
-        <div class="space-y-4 text-xs">
-          ${sh && sh.is_delayed ? `
-            <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 font-bold">
-              ⚠️ Carrier Transit Delay Alert Active — Check corridor updates below or escalate via Escrow Desk.
-            </div>
-          ` : ''}
-          <!-- Visual 6-Step Progress Bar -->
-          <div class="p-4 rounded-xl bg-[#18222F] text-white space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div class="text-[10.5px] text-[#C8A97E] uppercase font-bold">Current Stage: ${escapeHtml(st)}</div>
-                <div class="text-sm font-bold mt-0.5">${sh ? `${escapeHtml(sh.origin_city || sh.origin_hub || 'Mill Hub')} &rarr; ${escapeHtml(sh.destination_city || sh.destination_hub || 'Buyer Hub')}` : 'Awaiting Logistics Handover'}</div>
-              </div>
-              <div class="text-right font-mono">
-                <div class="text-lg font-extrabold text-[#86EFAC]">${pct}%</div>
-                <div class="text-[10px] text-slate-300">${sh && sh.estimated_delivery_at ? `ETA: ${escapeHtml(sh.estimated_delivery_at)}` : 'SLA Monitored'}</div>
-              </div>
-            </div>
-            <div class="w-full h-2.5 rounded-full bg-white/15 overflow-hidden">
-              <div class="h-full rounded-full ${sh && sh.is_delayed ? 'bg-rose-400' : 'bg-[#86EFAC]'}" style="width: ${pct}%"></div>
-            </div>
-            <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center pt-1">
-              ${steps.map((lbl, idx) => `
-                <div class="p-1.5 rounded-lg border ${stepIdx >= idx + 1 ? 'bg-white/15 border-[#86EFAC]/60 text-white font-bold' : 'bg-white/5 border-white/10 text-slate-400'} text-[10px]">
-                  ${stepIdx >= idx + 1 ? '✓ ' : ''}${lbl}
-                </div>
-              `).join('')}
-            </div>
-          </div>
-
-          <!-- Shipment, LR, E-Way Bill & Traceability Cards -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Shipment / LR #</span><strong class="font-mono">${escapeHtml(sh ? `${sh.shipment_number} (${sh.lr_number || sh.tracking_reference || '—'})` : 'Pending Dispatch')}</strong></div>
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Truck / E-Way Bill</span><strong class="font-mono">${escapeHtml(sh ? `${sh.vehicle_number || 'TBD'}${sh.eway_bill_number ? ' • ' + sh.eway_bill_number : ''}` : 'Not Dispatched')}</strong></div>
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">Production Batch</span><strong class="font-mono">${escapeHtml(batch ? batch.batch_code : 'Pending Mill')}</strong></div>
-            <div class="p-3 rounded-xl bg-[#FAF8F5] border border-[#EAE5DB]"><span class="text-[10px] text-[#78736A] uppercase block">4-Point QA Status</span><strong class="text-[#1F513A]">${escapeHtml(insp ? `${insp.report_number || insp.inspection_number} (${insp.status})` : 'Scheduled')}</strong></div>
-          </div>
-
-          <!-- Courier Checkpoints & Order Lifecycle -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-56 overflow-y-auto scrollbar-thin">
-              <div class="font-bold text-[#18222F]">Courier Transit Checkpoints (${events.length})</div>
-              ${events.length === 0 ? `<div class="text-[#68645C]">No transit scans recorded yet.</div>` : events.slice().reverse().map(ev => `
-                <div class="p-2 rounded bg-[#FAF8F5] border border-[#EAE5DB] text-[11px]">
-                  <div class="flex justify-between font-bold text-[#14181F]"><span>${escapeHtml(ev.status)} • ${escapeHtml(ev.checkpoint)}</span><span class="font-mono text-[#78736A]">${escapeHtml(ev.timestamp)}</span></div>
-                  <div class="text-[#4A4E54] mt-0.5">${escapeHtml(ev.note)}</div>
-                </div>
-              `).join('')}
-            </div>
-            <div class="p-3.5 rounded-xl bg-white border border-[#E2DDD3] space-y-2 max-h-56 overflow-y-auto scrollbar-thin">
-              <div class="font-bold text-[#18222F]">Escrow &amp; Production Timeline (${timeline.length})</div>
-              ${timeline.slice().reverse().map(tl => `
-                <div class="p-2 rounded bg-[#FAF8F5] border border-[#EAE5DB] text-[11px]">
-                  <div class="flex justify-between font-bold text-[#14181F]"><span>${escapeHtml(tl.stage)}</span><span class="font-mono text-[#78736A]">${escapeHtml(tl.timestamp)}</span></div>
-                  ${tl.note ? `<div class="text-[#4A4E54] mt-0.5">${escapeHtml(tl.note)}</div>` : ''}
-                </div>
-              `).join('')}
-            </div>
-          </div>
-          <div class="flex justify-end gap-2 pt-1">
-            <button type="button" data-action="open-gst-invoice-modal" data-order-id="${o.id}" class="px-4 py-2 rounded-lg border border-[#D5CFC2] font-semibold">🧾 View GST Invoice / PO</button>
-            <button type="button" data-action="close-modal" class="px-5 py-2 rounded-lg kb-btn-primary font-semibold">Close Tracker</button>
-          </div>
-        </div>
+        ${renderOrderTrackingTelemetryHtml(snap, { inModal: true })}
       `);
     }
 
@@ -7122,14 +7346,14 @@
           <button type="button" data-action="close-modal" class="p-2 rounded-lg text-[#68645C] hover:text-[#14181F]">&times;</button>
         </div>
         <div class="space-y-4 text-xs">
-          <div class="p-4 rounded-xl bg-[#18222F] text-white space-y-2">
+          <div class="p-4 rounded-xl bg-[#231E19] text-[#FAF8F5] border border-[#3B3127] space-y-2">
             <div class="flex justify-between"><span>Ex-Mill Material (${formatNumber(o.quantity)} ${escapeHtml(o.unit)} × ₹${formatNumber(o.unit_price)})</span><strong class="font-mono">${formatINR(matSub)}</strong></div>
-            <div class="flex justify-between text-slate-300"><span>Estimated Freight &amp; Handling</span><strong class="font-mono">${formatINR(ship)}</strong></div>
-            <div class="flex justify-between text-slate-300"><span>GST (${o.gst_mode === 'CGST_SGST_5' ? `CGST 2.5% ₹${formatNumber(o.cgst_inr)} + SGST 2.5% ₹${formatNumber(o.sgst_inr)}` : `IGST 5%`})</span><strong class="font-mono">${formatINR(gstTotal)}</strong></div>
-            ${o.sample_credit_applied_inr ? `<div class="flex justify-between text-[#86EFAC]"><span>Approved Sample Adjustment Credit</span><strong class="font-mono">-${formatINR(o.sample_credit_applied_inr)}</strong></div>` : ''}
+            <div class="flex justify-between text-[#D6CFC3]"><span>Estimated Freight &amp; Handling</span><strong class="font-mono">${formatINR(ship)}</strong></div>
+            <div class="flex justify-between text-[#D6CFC3]"><span>GST (${o.gst_mode === 'CGST_SGST_5' ? `CGST 2.5% ₹${formatNumber(o.cgst_inr)} + SGST 2.5% ₹${formatNumber(o.sgst_inr)}` : `IGST 5%`})</span><strong class="font-mono">${formatINR(gstTotal)}</strong></div>
+            ${o.sample_credit_applied_inr ? `<div class="flex justify-between text-[#86CEAC]"><span>Approved Sample Adjustment Credit</span><strong class="font-mono">-${formatINR(o.sample_credit_applied_inr)}</strong></div>` : ''}
             <div class="pt-2 border-t border-white/15 flex justify-between items-center text-sm">
-              <span class="font-bold text-[#E5D3B3]">Total 100% Advance Payable to Escrow</span>
-              <strong class="text-lg font-extrabold text-[#86EFAC] font-mono">${formatINR(o.grand_total_inr || o.total_amount)}</strong>
+              <span class="font-bold text-[#E5C99B]">Total 100% Advance Payable to Escrow</span>
+              <strong class="text-lg font-extrabold text-[#F3C677] font-mono">${formatINR(o.grand_total_inr || o.total_amount)}</strong>
             </div>
           </div>
 
@@ -7834,8 +8058,8 @@
           STATE.currentPage = page;
         }
       }
-      if (!SERVER_BOOTSTRAPPED && !['login', 'register', 'forgot-password', 'reset-password', 'about', 'how-it-works', 'contact', 'privacy', 'terms'].includes(page)) {
-        viewport.innerHTML = '<div class="min-h-[65vh] flex flex-col items-center justify-center gap-2 text-xs font-semibold text-[#68645C]"><div class="w-6 h-6 border-2 border-[#18222F] border-t-transparent rounded-full animate-spin"></div><span>Loading Kapda Bazaar Marketplace...</span></div>';
+      if (!SERVER_BOOTSTRAPPED && dashboardRoles[page]) {
+        viewport.innerHTML = '<div class="min-h-[65vh] flex flex-col items-center justify-center gap-2 text-xs font-semibold text-[#68645C]"><div class="w-6 h-6 border-2 border-[#9A5B25] border-t-transparent rounded-full animate-spin"></div><span>Loading Kapda Bazaar Enterprise Workspace...</span></div>';
         return;
       }
       savePageState();
@@ -7848,6 +8072,7 @@
       else if (page === 'suppliers') html = renderSuppliersDirectoryPage();
       else if (page === 'ai-sourcing') html = renderAISourcingPage();
       else if (page === 'compare-materials') html = renderCompareMaterialsPage();
+      else if (page === 'track-order') html = renderTrackOrderPage();
       else if (page === 'how-it-works') html = renderHowItWorksPage();
       else if (page === 'about') html = renderAboutPage();
       else if (page === 'contact') html = renderContactPage();
@@ -8358,6 +8583,19 @@
         renderApp();
       } else if (action === 'open-track-order-modal') {
         openTrackLookupModal();
+      } else if (action === 'select-track-order') {
+        STATE.selectedTrackOrderId = target.getAttribute('data-order-id');
+        STATE.trackLookupOverride = null;
+        renderApp();
+      } else if (action === 'set-track-status-filter') {
+        STATE.trackStatusFilter = target.getAttribute('data-filter') || 'ALL';
+        renderApp();
+      } else if (action === 'track-page-from-modal') {
+        STATE.selectedTrackOrderId = target.getAttribute('data-order-id');
+        STATE.trackLookupOverride = null;
+        STATE.currentPage = 'track-order';
+        closeModal();
+        renderApp();
       } else if (action === 'open-order-tracker') {
         e.stopPropagation();
         openOrderTrackerModal(target.getAttribute('data-order-id'));
@@ -8985,6 +9223,20 @@
       }
     });
 
+    document.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'track-quick-filter') {
+        const start = e.target.selectionStart || 0;
+        const end = e.target.selectionEnd || 0;
+        STATE.trackQuickFilter = e.target.value || '';
+        renderApp();
+        const inp = document.getElementById('track-quick-filter');
+        if (inp) {
+          inp.focus();
+          try { inp.setSelectionRange(start, end); } catch {}
+        }
+      }
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && e.target && ['explore-search-input', 'explore-yarn-input', 'explore-width-min', 'explore-gsm-min', 'explore-gsm-max', 'explore-price-max', 'explore-moq-max'].includes(e.target.id)) {
         e.preventDefault();
@@ -9300,6 +9552,7 @@
         });
         if (!res.ok) return;
         STATE.buyerTab = 'orders';
+        if (res.data.order?.id) STATE.selectedTrackOrderId = res.data.order.id;
         if (ACTIVE_USER?.role === 'BUYER') STATE.currentPage = 'buyer-dashboard';
         await bootstrapFromServer({ preservePage: true });
         showToast('Order Created — Advance Required', `Order ${res.data.order?.order_number || ''} created. Deposit 100% Advance in Escrow now.`, 'success');
@@ -9311,11 +9564,18 @@
         if (!requireSignedIn('track encrypted B2B orders')) return;
         const res = await apiRequest(`/orders/track?q=${encodeURIComponent(q)}`, { method: 'GET' });
         if (!res.ok || !res.data) return;
-        openOrderTrackerModal(res.data);
+        if (STATE.currentPage === 'track-order' && res.data.order) {
+          STATE.selectedTrackOrderId = res.data.order.id;
+          STATE.trackLookupOverride = res.data;
+          renderApp();
+        } else {
+          openOrderTrackerModal(res.data);
+        }
       } else if (e.target.id === 'kb-pay-advance-form') {
         e.preventDefault();
         if (!requireSignedIn('submit advance escrow payment')) return;
         const ordId = e.target.getAttribute('data-order-id');
+        if (ordId) STATE.selectedTrackOrderId = ordId;
         const channel = document.getElementById('escrow-channel-input')?.value || 'RTGS / NEFT';
         const utr = (document.getElementById('escrow-utr-input')?.value || '').trim().toUpperCase();
         const res = await apiRequest(`/orders/${encodeURIComponent(ordId)}/pay-advance`, {
